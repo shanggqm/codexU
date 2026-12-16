@@ -234,8 +234,10 @@ final class WarehouseScheduler {
             }
         }
 
+        var processedHot = false
         while !hotQueue.isEmpty && ProcessInfo.processInfo.systemUptime < deadline {
             let meta = hotQueue.removeFirst()
+            processedHot = true
             let res = try worker.processOneBatch(meta: meta, codexStateDB: codexDB, now: context.now)
             if !res.invalidatedSourcePKs.isEmpty {
                 enqueueInvalidated(res.invalidatedSourcePKs, intoHot: true)
@@ -249,8 +251,10 @@ final class WarehouseScheduler {
                 hotQueue.insert(meta, at: 0)
             }
         }
-        if hotQueue.isEmpty {
-            try store.setMeta("last_hot_scan_day", value: context.statistics.dayKey(for: context.now))
+        let todayKey = context.statistics.dayKey(for: context.now)
+        let prevHotDay = try store.meta("last_hot_scan_day")
+        if hotQueue.isEmpty && (processedHot || prevHotDay != todayKey) {
+            try store.setMeta("last_hot_scan_day", value: todayKey)
             try store.setMeta("last_hot_scan_at_ms", value: String(Int64(context.now.timeIntervalSince1970 * 1000)))
         }
         while !backfillQueue.isEmpty && ProcessInfo.processInfo.systemUptime < deadline {
@@ -267,8 +271,9 @@ final class WarehouseScheduler {
                 backfillQueue.insert(meta, at: 0)
             }
         }
-        if hotQueue.isEmpty && backfillQueue.isEmpty && detection.scanComplete {
-            try store.setMeta("last_reconcile_day", value: context.statistics.dayKey(for: context.now))
+        let prevReconcileDay = try store.meta("last_reconcile_day")
+        if hotQueue.isEmpty && backfillQueue.isEmpty && detection.scanComplete && prevReconcileDay != todayKey {
+            try store.setMeta("last_reconcile_day", value: todayKey)
         }
         let todayDone = (try store.meta("last_hot_scan_day")) == context.statistics.dayKey(for: context.now)
         let codex = try builder.buildLocalUsage(scope: .codex, context: context, projectPathByKey: detection.projectPathByKey, isTodayPending: !todayDone).local
