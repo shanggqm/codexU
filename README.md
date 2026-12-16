@@ -110,7 +110,7 @@ codexU 需要读取本机 `~/.codex/` 下的 Codex 数据；如果启用 Claude 
 
 ### Windows
 
-从 [v1.4.0 Release](https://github.com/shanggqm/codexU/releases/tag/v1.4.0) 下载 Windows x86_64 安装包：
+从 [v1.5.0 Release](https://github.com/shanggqm/codexU/releases/tag/v1.5.0) 下载 Windows x86_64 安装包：
 
 - MSI：`codexU-<version>-windows-x86_64.msi`
 - NSIS：`codexU-<version>-windows-x86_64-setup.exe`
@@ -179,10 +179,10 @@ make release-all
 产物会写入 `dist/`，例如：
 
 ```text
-dist/codexU-1.4.0-mac-arm64.dmg
-dist/codexU-1.4.0-mac-arm64.dmg.sha256
-dist/codexU-1.4.0-mac-x86_64.dmg
-dist/codexU-1.4.0-mac-x86_64.dmg.sha256
+dist/codexU-1.5.0-mac-arm64.dmg
+dist/codexU-1.5.0-mac-arm64.dmg.sha256
+dist/codexU-1.5.0-mac-x86_64.dmg
+dist/codexU-1.5.0-mac-x86_64.dmg.sha256
 ```
 
 Developer ID 签名和 Apple notarization 流程见 [DISTRIBUTION.md](DISTRIBUTION.md)。
@@ -192,7 +192,7 @@ Developer ID 签名和 Apple notarization 流程见 [DISTRIBUTION.md](DISTRIBUTI
 - 可执行程序：按应用标识定位 ChatGPT/Codex，兼容新版内嵌 `codex-cli/CodexCLI.app`、`codex-cli/bin/codex`、旧版内嵌程序和常规 CLI 安装路径。macOS 保留这些路径的既有选择顺序，仅在它们都不可用时补查 `~/.local/bin/codex`。
 - 账户与额度：`codex app-server` 的 `account/read`、`account/rateLimits/read`、`account/usage/read`。
 - 本机 token 总量：`~/.codex/state_5.sqlite`。
-- 精细 token 拆分：`~/.codex/sessions/**/rollout-*.jsonl` 和 `~/.codex/archived_sessions/*.jsonl` 中的 `token_count` 事件。
+- 精细 token 拆分：`~/.codex/sessions/**/rollout-*.jsonl{,.zst}` 和 `~/.codex/archived_sessions/*.jsonl{,.zst}` 中的 `token_count` 事件。
 - 今日任务看板：本机 SQLite 中未归档和今日归档的 Codex 线程；两小时活动窗口只表达“最近活跃”，归档只表达记录归档，不代表运行或成功。
 - 实测推理表现：从最近 28 天本机 Codex rollout 中识别带 `model`、`reasoning_effort` 和增量输出 token 的完整模型调用，排除低于 100ms 的时间戳噪声后，按模型与推理强度聚合今日、7 日、28 日的 P50、P90、平均调用耗时和有效吞吐。去重样本有界保存在 `~/Library/Application Support/codexU/inference-performance-v1.json`，即使原 rollout 后续移出线程列表也可继续进入滚动窗口；不保存 prompt、回复或路径，也不把该口径标为 TTFT 或可见文本解码 TPS。
 - 用量趋势和项目排行：本机 session `token_count` 事件聚合；模型曲线优先按同一 session 中、位于 token 事件之前最近的 `turn_context.model` 归因。该 turn context 未记录模型时不会沿用上一轮，而是回退到线程模型。缺失精细事件时，日归因整体回退到线程更新时间的粗略口径；模型面积图在 Codex runtime 中按 Top 8 + 其他模型展示，并叠加全局总用量虚线，费用口径始终是本地 API 等效估算。Claude Code 暂不提供模型归因或模型面积图。

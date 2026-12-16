@@ -98,7 +98,7 @@ After installation, codexU checks GitHub Releases for new versions at most once 
 
 ### Windows
 
-Download a Windows x86_64 installer from the [v1.4.0 Release](https://github.com/shanggqm/codexU/releases/tag/v1.4.0):
+Download a Windows x86_64 installer from the [v1.5.0 Release](https://github.com/shanggqm/codexU/releases/tag/v1.5.0):
 
 - MSI: `codexU-<version>-windows-x86_64.msi`
 - NSIS: `codexU-<version>-windows-x86_64-setup.exe`
@@ -167,10 +167,10 @@ make release-all
 Release artifacts are written to `dist/`, for example:
 
 ```text
-dist/codexU-1.4.0-mac-arm64.dmg
-dist/codexU-1.4.0-mac-arm64.dmg.sha256
-dist/codexU-1.4.0-mac-x86_64.dmg
-dist/codexU-1.4.0-mac-x86_64.dmg.sha256
+dist/codexU-1.5.0-mac-arm64.dmg
+dist/codexU-1.5.0-mac-arm64.dmg.sha256
+dist/codexU-1.5.0-mac-x86_64.dmg
+dist/codexU-1.5.0-mac-x86_64.dmg.sha256
 ```
 
 For Developer ID signing and notarization, see [DISTRIBUTION.md](DISTRIBUTION.md).
@@ -180,7 +180,7 @@ For Developer ID signing and notarization, see [DISTRIBUTION.md](DISTRIBUTION.md
 - Executable discovery: resolve ChatGPT/Codex by bundle identity, supporting the nested `codex-cli/CodexCLI.app`, `codex-cli/bin/codex`, legacy app layouts, and standard CLI locations. macOS preserves their existing selection order and checks `~/.local/bin/codex` only when all of them are unavailable.
 - Account and quota: `codex app-server` JSON-RPC methods `account/read`, `account/rateLimits/read`, and `account/usage/read`.
 - Local token totals: `~/.codex/state_5.sqlite`.
-- Detailed token splits: `token_count` events in `~/.codex/sessions/**/rollout-*.jsonl` and `~/.codex/archived_sessions/*.jsonl`.
+- Detailed token splits: `token_count` events in `~/.codex/sessions/**/rollout-*.jsonl{,.zst}` and `~/.codex/archived_sessions/*.jsonl{,.zst}`.
 - Today's board: unarchived and archived Codex threads in the local SQLite database. The two-hour activity window means only “recent,” while archival does not imply running or success.
 - Observed inference performance: complete model calls with `model`, `reasoning_effort`, and incremental output tokens are identified from the latest 28 days of local Codex rollouts. Sub-100ms timestamp noise is rejected before model × effort groups are built for Today, 7 days, and 28 days with average duration, P50, P90, and effective throughput. Bounded, deduplicated samples are stored in `~/Library/Application Support/codexU/inference-performance-v1.json`, so records can remain in the rolling window after their original rollout leaves the thread list. Prompt, response, and path content are not stored or displayed, and the metric is not labeled as TTFT or visible-text decode TPS.
 - Usage trends and project rankings: aggregated from local session `token_count` events. Model curves use the most recent preceding `turn_context.model` from the same session; a turn context without a model clears the prior attribution and falls back to the thread model. Daily attribution falls back to approximate thread-updated-time data when detailed events are unavailable. The Codex model area chart uses a top-eight-plus-other view with a dashed total-usage line and keeps cost values explicitly API-equivalent estimates. Claude Code does not yet expose model attribution or a model area chart.

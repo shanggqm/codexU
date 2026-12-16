@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.0 - 2026-12-16
+
+- macOS 新增本地增量数仓（`warehouse/v1/mart.sqlite`）：采用 8 表轻量结构（15 分钟 UTC 聚合桶 + 35 天滚动推理/领导力明细），在 10GB+ 长期历史下大幅压缩派生存储占用并保持静默期零写入。
+- macOS 支持原生 Zstandard（`.jsonl.zst`）与 `.jsonl` 压缩/未压缩会话的统一流式解析及格式切换校验，兼容 `state_5.sqlite` 秒与毫秒时间戳列并支持未换行尾行续读。
+- macOS 升级跨日可用紧凑快照 `home-snapshot-v2.json`（≤ 256 KiB，不含原始路径与对话正文）：跨日首次打开立即可见昨日基线下的趋势、7 天/月度/累计用量与 7 天/28 天 AI 领导力，今日卡片显式标为同步占位而不展示虚假 0 或昨日值，随后优先收敛当日热区。
+- macOS 支持时区切换与定价费率调整零重解析即时重算；完整覆盖 Codex Fork 父子去重与 Claude 跨文件去重，缺失或损坏会话保留历史并明确提示。
+- macOS 设置页新增“本地数仓”手动重建入口，并在数仓收敛后提供可选的旧版 `usage-index/v1` 手动清理入口（不自动删除旧缓存）。
+- 同步提供 Windows x86_64 MSI / NSIS 安装包；本次本地数仓、`.jsonl.zst` 解码与跨日快照 v2 属于 macOS 实现。
+
 ## 1.4.0 - 2026-10-15
 
 - macOS 与 Windows 同步发布：提供 Apple Silicon / Intel DMG 及 Windows x86_64 MSI / NSIS。
