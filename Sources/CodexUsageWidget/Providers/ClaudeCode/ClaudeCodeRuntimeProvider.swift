@@ -26,6 +26,14 @@ struct ClaudeCodeRuntimeProvider: RuntimeUsageProvider {
 
     private func loadLocalUsage(context: RuntimeLoadContext, messages: inout [String]) -> LocalUsage? {
         let transcriptLocal = ClaudeCodeTranscriptReader().loadLocalUsage(context: context, messages: &messages)
+        return Self.applyNativeFallbacks(to: transcriptLocal, context: context, messages: &messages)
+    }
+
+    static func applyNativeFallbacks(
+        to transcriptLocal: LocalUsage?,
+        context: RuntimeLoadContext,
+        messages: inout [String]
+    ) -> LocalUsage? {
         let statsFallback = ClaudeCodeStatsCacheReader().loadFallbackLocalUsage(context: context, messages: &messages)
         let globalSkills = ClaudeCodeGlobalStateReader().loadSkillUsages(context: context, messages: &messages)
         let local = mergeClaudeLocalUsage(transcriptLocal ?? statsFallback, globalSkills: globalSkills)
@@ -1110,7 +1118,9 @@ private func mergeClaudeLocalUsage(_ local: LocalUsage?, globalSkills: [SkillUsa
         inferencePerformance: local.inferencePerformance,
         projectBoard: local.projectBoard,
         toolUsages: local.toolUsages,
-        skillUsages: mergedSkills
+        skillUsages: mergedSkills,
+        isTodayPending: local.isTodayPending,
+        historyMissingSources: local.historyMissingSources
     )
 }
 

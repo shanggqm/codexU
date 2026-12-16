@@ -37,11 +37,34 @@ struct ModelTokenPrice: Decodable {
         let cached = min(input, max(0, cached))
         let write = min(input - cached, max(0, write))
         let long = longContextThreshold.map { input > $0 } ?? false
+        return estimatePreClamped(
+            input: input,
+            billableCached: cached,
+            billableWrite: write,
+            output: output,
+            serviceTier: serviceTier,
+            isLongContext: long
+        )
+    }
+
+    /// Evaluates cost on pre-clamped, pre-bucketed DWS aggregates so that
+    /// SUM(per-event estimate) == estimatePreClamped(SUM(tokens), isLongContext).
+    func estimatePreClamped(
+        input: Int64,
+        billableCached: Int64,
+        billableWrite: Int64,
+        output: Int64,
+        serviceTier: String?,
+        isLongContext: Bool
+    ) -> Double {
+        let input = max(0, input)
+        let cached = min(input, max(0, billableCached))
+        let write = min(input - cached, max(0, billableWrite))
         let tier = serviceTier?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "default"
         let fast = tier == "priority" || tier == "fast"
-        let multiplier = long && fast && !fastSupportsLongContext ? 1 : (tierMultipliers[tier] ?? 1)
-        let inputMultiplier = multiplier * (long ? longContextInputMultiplier ?? 1 : 1)
-        let outputMultiplier = multiplier * (long ? longContextOutputMultiplier ?? 1 : 1)
+        let multiplier = isLongContext && fast && !fastSupportsLongContext ? 1 : (tierMultipliers[tier] ?? 1)
+        let inputMultiplier = multiplier * (isLongContext ? longContextInputMultiplier ?? 1 : 1)
+        let outputMultiplier = multiplier * (isLongContext ? longContextOutputMultiplier ?? 1 : 1)
         return (Double(input - cached - write) * inputPerMillion
             + Double(cached) * cachedInputPerMillion
             + Double(write) * cacheWriteInputPerMillion) / 1_000_000 * inputMultiplier
@@ -75,6 +98,15 @@ struct ModelPricingCatalog: Decodable {
         var price = models.first { $0.model == referenceModel }!
         price.usesReferencePricing = true
         return price
+    }
+
+    /// Signature of longContextThreshold assignments only; pure rate changes leave this unchanged
+    /// and trigger zero-reparse in-memory repricing.
+    var thresholdSignature: String {
+        let parts = models
+            .sorted { $0.model < $1.model }
+            .map { "\($0.model):\($0.longContextThreshold.map(String.init) ?? "none")" }
+        return "\(referenceModel)|" + parts.joined(separator: ",")
     }
 }
 

@@ -72,6 +72,30 @@ struct HomeSnapshotStore {
         }
     }
 
+    func writeDurableBytes(_ data: Data, to url: URL) throws {
+        try durableWrite(data, to: url)
+    }
+
+    func readBoundedBytes(at url: URL, maximumBytes: Int = Self.maximumBytes) -> Data? {
+        boundedData(at: url, maximumBytes: maximumBytes)
+    }
+
+    static func clipText(_ text: String, bytes: Int) -> String {
+        bounded(text, bytes: bytes)
+    }
+
+    static func historicalBoardData(_ board: TaskBoard) -> Data? {
+        let record = BoardRecord(board, preserveCurrentState: false)
+        guard record.isValid, let data = try? JSONEncoder().encode(record), data.count <= 64 * 1024 else { return nil }
+        return data
+    }
+
+    static func restoreHistoricalBoard(_ data: Data) -> TaskBoard? {
+        guard data.count <= 64 * 1024,
+              let record = try? JSONDecoder().decode(BoardRecord.self, from: data), record.isValid else { return nil }
+        return record.restore(preserveCurrentState: false)
+    }
+
     private func durableWrite(_ data: Data, to url: URL) throws {
         let directory = url.deletingLastPathComponent()
         var directoryInfo = stat()

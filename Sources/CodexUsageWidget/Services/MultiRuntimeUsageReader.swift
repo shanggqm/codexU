@@ -18,12 +18,30 @@ final class MultiRuntimeUsageReader {
     ) -> MultiRuntimeUsageSnapshot {
         let span = PerformanceMonitor.shared.begin(.runtimeLoad)
         let context = RuntimeLoadContext.live(statisticsPreference: statisticsPreference)
-        let runtimeSnapshots = registry.providers.map { provider in
-            provider.loadSnapshot(context: context)
+        let synced = try? WarehouseScheduler.runBoundedSync(context: context, deadlineSeconds: 12)
+        let runtimeSnapshots = registry.providers.map { provider -> RuntimeUsageSnapshot in
+            if let synced {
+                let quota = provider.loadQuotaSnapshot(context: context)
+                let tasks = provider.loadTaskBoard(context: context)
+                let warehouseLocal: LocalUsage? = (provider.scope == .codex) ? synced.codex : synced.claude
+                if let warehouseLocal {
+                    let merged = quota.snapshot
+                        .replacingLocal(warehouseLocal, observedAt: warehouseLocal.lastUpdatedAt ?? context.now)
+                        .replacingTaskBoard(tasks)
+                    return RuntimeUsageSnapshot(
+                        scope: provider.scope,
+                        snapshot: merged,
+                        status: merged.quotaReadSucceeded ? quota.status : .localOnly,
+                        quotaSourceLabel: quota.quotaSourceLabel,
+                        usageSourceLabel: "Local warehouse"
+                    )
+                }
+            }
+            return provider.loadSnapshot(context: context)
         }
         let refreshedAt = Date()
         let aggregate = aggregator.aggregate(runtimeSnapshots, at: refreshedAt)
-        let leadership = LeadershipDataReader().load(context: context)
+        let leadership = synced?.leadership ?? LeadershipDataReader().load(context: context)
         let snapshot = MultiRuntimeUsageSnapshot(
             refreshedAt: refreshedAt,
             runtimes: runtimeSnapshots,

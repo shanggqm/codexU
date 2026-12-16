@@ -30,7 +30,7 @@ enum UsageStreamParser {
         guard maximumLines > 0, maximumLines <= 1000, cursor.offset <= targetEnd else {
             throw UsageIndexError.sourceChanged
         }
-        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        let fd = UsageSourceAccess.open(url)
         guard fd >= 0 else { throw UsageIndexError.sourceChanged }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
@@ -110,6 +110,23 @@ enum UsageStreamParser {
 }
 
 
+struct BoundedOpenTurns: Codable, Equatable {
+    static let maximumEntries = 64
+    var entries: [String: Double] = [:]
+
+    mutating func recordStart(turnID: String, at seconds: Double) {
+        entries[turnID] = seconds
+        if entries.count > Self.maximumEntries,
+           let oldestKey = entries.min(by: { $0.value < $1.value })?.key {
+            entries.removeValue(forKey: oldestKey)
+        }
+    }
+
+    mutating func consumeStart(turnID: String) -> Date? {
+        entries.removeValue(forKey: turnID).map { Date(timeIntervalSince1970: $0) }
+    }
+}
+
 struct CodexIndexCheckpoint: Codable {
     var cursor = UsageStreamCursor()
     var forkedFromID: String?
@@ -119,6 +136,7 @@ struct CodexIndexCheckpoint: Codable {
     var counterState = CodexTokenCounterState()
     var sawTokenEvent = false
     var tokenEventCount = 0
+    var openTurns: BoundedOpenTurns? = nil
 }
 
 struct CodexIndexBatch: Codable {

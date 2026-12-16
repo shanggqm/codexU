@@ -146,6 +146,16 @@ require_literal Sources/CodexUsageWidget/Services/HomeSnapshotStore.swift \
   'static let maximumBytes = 256 * 1_024' '首页摘要缓存缺少字节上限'
 require_literal Sources/CodexUsageWidget/Services/UsageIndexMaintenance.swift \
   'LIMIT 256' '历史报告回收缺少单批行数边界'
+require_literal Sources/CodexUsageWidget/Services/Warehouse/WarehouseParseHelper.swift \
+  'static let maximumResponse = 4 * 1024 * 1024' '本地数仓解析 helper 缺少响应总量上限'
+require_literal Sources/CodexUsageWidget/Services/Warehouse/WarehouseParseHelper.swift \
+  'deinit { terminate() }' '本地数仓解析 helper 缺少退出清理'
+require_literal Sources/CodexUsageWidget/Services/Warehouse/WarehouseSchema.swift \
+  'static let maxPageCount: Int64 = 32_768' '本地数仓缺少数据库页数硬上限'
+require_literal Sources/CodexUsageWidget/Services/Warehouse/WarehouseStore.swift \
+  'compactionBatchLimit = 256' '本地数仓窗口回收缺少单批行数边界'
+require_literal scripts/test-history-index.sh \
+  'warehouse' '历史及首页回归脚本未包含本地数仓自测'
 require_literal scripts/build-release-artifacts.sh \
   'CODEXU_SKIP_BUILD=1 ./scripts/test-history-index.sh' '发布包装没有运行历史索引及首页回归'
 require_literal scripts/build-release-artifacts.sh \

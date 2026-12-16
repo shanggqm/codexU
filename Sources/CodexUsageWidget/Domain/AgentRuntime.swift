@@ -82,7 +82,8 @@ struct RuntimeUsageSnapshot: Identifiable, Equatable {
     var displayName: String { scope.displayName }
 
     var todayTokens: Int64? {
-        preferredRuntimeTodayTokens(
+        guard snapshot.local?.isTodayPending != true else { return nil }
+        return preferredRuntimeTodayTokens(
             detailed: snapshot.local?.detailedUsage?.today.tokens.visibleTotalTokens,
             fallback: snapshot.local?.todayTokens
         )

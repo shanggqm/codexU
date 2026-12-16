@@ -13,10 +13,13 @@ struct HomeLoadStatus: Equatable {
     enum Phase { case waiting, refreshing, ready, cached, background, unavailable }
     var phase: Phase = .waiting
     var observedAt: Date?
-    // A disk snapshot contains summaries only. A completed in-memory history
-    // remains usable while the next refresh is waiting or has failed.
+    // A disk snapshot may contain summaries only, or full historical details (v2).
+    // A completed in-memory history remains usable while the next refresh is waiting or has failed.
     var hasDetails: Bool = false
     var historyError: UsageIndexError?
+    var isTodayPending: Bool = false
+    var missingSources: Int = 0
+    var isBackfilling: Bool = false
 
     var isWaiting: Bool { phase == .waiting || phase == .refreshing }
 
@@ -45,12 +48,22 @@ struct HomeLoadStatus: Equatable {
                 return language.text("历史读取失败 · 稍后重试", "History read failed · retrying")
             }
         }
+        if isTodayPending, let observedAt {
+            let stamp = Self.shortDateTime(observedAt)
+            return language.text("截至 \(stamp) · 正在同步今日", "As of \(stamp) · syncing today")
+        }
         switch phase {
         case .waiting:
             return language.text("正在读取", "Reading")
         case .refreshing:
             return language.text("上次结果 · 更新中", "Previous result · updating")
         case .ready:
+            if isBackfilling {
+                return language.text("今日已同步 · 历史补齐中", "Today synced · backfilling history")
+            }
+            if missingSources > 0 {
+                return language.text("已更新 · \(missingSources) 项原始日志缺失", "Updated · \(missingSources) source logs missing")
+            }
             return language.text("已更新", "Updated")
         case .cached:
             return language.text("上次结果", "Previous result")
@@ -61,6 +74,12 @@ struct HomeLoadStatus: Equatable {
         case .unavailable:
             return language.text("暂未取得数据 · 可重试", "Data unavailable · retry")
         }
+    }
+
+    private static func shortDateTime(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter.string(from: date)
     }
 }
 
@@ -83,7 +102,9 @@ extension LocalUsage {
             sevenDayTokens: sevenDayTokens, threadCount: threadCount,
             lastUpdatedAt: lastUpdatedAt, dailyBuckets: [], recentThreads: [],
             detailedUsage: detailedUsage, usageTrend: nil, inferencePerformance: nil,
-            projectBoard: nil, toolUsages: [], skillUsages: []
+            projectBoard: nil, toolUsages: [], skillUsages: [],
+            isTodayPending: isTodayPending,
+            historyMissingSources: historyMissingSources
         )
     }
 }

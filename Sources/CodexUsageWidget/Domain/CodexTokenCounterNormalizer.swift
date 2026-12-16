@@ -46,6 +46,15 @@ struct CodexTokenEventIdentity: Codable, Equatable {
     private let primaryHash: UInt64
     private let secondaryHash: UInt64
 
+    func encoded16Bytes() -> Data {
+        var data = Data(capacity: 16)
+        var p = primaryHash.littleEndian
+        var s = secondaryHash.littleEndian
+        withUnsafeBytes(of: &p) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: &s) { data.append(contentsOf: $0) }
+        return data
+    }
+
     init(cumulative: CodexTokenCounterSample?, lastUsage: CodexTokenCounterSample?) {
         var primary: UInt64 = 0xcbf29ce484222325
         var secondary: UInt64 = 0x9e3779b97f4a7c15

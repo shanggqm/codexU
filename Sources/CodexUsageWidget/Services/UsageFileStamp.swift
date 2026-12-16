@@ -13,7 +13,7 @@ struct UsageFileStamp: Codable, Equatable {
     let boundaryDigest: String
 
     static func capture(url: URL, committedOffset: UInt64) throws -> UsageFileStamp {
-        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        let descriptor = UsageSourceAccess.open(url)
         guard descriptor >= 0 else { throw UsageIndexError.sourceChanged }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? handle.close() }
@@ -35,21 +35,29 @@ struct UsageFileStamp: Codable, Equatable {
               before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
               before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec else { throw UsageIndexError.sourceChanged }
         let identity = "\(before.st_dev):\(before.st_ino):\(before.st_birthtimespec.tv_sec):\(before.st_birthtimespec.tv_nsec)"
-        return UsageFileStamp(identity: identity, size: UInt64(before.st_size),
-            modifiedSeconds: Int64(before.st_mtimespec.tv_sec), modifiedNanoseconds: Int64(before.st_mtimespec.tv_nsec),
+        let decoded = UsageSourceAccess.identity(url)
+        return UsageFileStamp(identity: decoded?.0 ?? identity, size: UInt64(before.st_size),
+            modifiedSeconds: decoded?.1 ?? Int64(before.st_mtimespec.tv_sec), modifiedNanoseconds: decoded?.2 ?? Int64(before.st_mtimespec.tv_nsec),
             committedOffset: committedOffset, headDigest: head, boundaryDigest: boundary)
     }
 
     func validatesPrefix(of candidate: UsageFileStamp) -> Bool {
-        identity == candidate.identity && committedOffset == candidate.committedOffset
-            && candidate.size >= committedOffset && headDigest == candidate.headDigest
+        identity == candidate.identity && validatesContentPrefix(of: candidate)
+    }
+
+    /// Used when a JSONL file is archived to a sibling .jsonl.zst: inode changes, but logical
+    /// head and committed-boundary digests must still match byte-for-byte.
+    func validatesContentPrefix(of candidate: UsageFileStamp) -> Bool {
+        committedOffset == candidate.committedOffset
+            && candidate.size >= committedOffset
+            && headDigest == candidate.headDigest
             && boundaryDigest == candidate.boundaryDigest
     }
 
     /// A frozen target that split a line can extend only to its first subsequent newline.
     /// nil means wait for source growth, not EOF and not a complete generation.
     static func completingBoundary(url: URL, frozenEnd: UInt64) throws -> UInt64? {
-        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        let descriptor = UsageSourceAccess.open(url)
         guard descriptor >= 0 else { throw UsageIndexError.sourceChanged }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? handle.close() }

@@ -22,7 +22,7 @@ codexU reads:
 - `~/.codex/state_5.sqlite`
 - `~/.codex/automations/**/automation.toml`
 - local responses from `codex app-server`
-- `~/.codex/sessions/**/rollout-*.jsonl` and `~/.codex/archived_sessions/*.jsonl` token metadata
+- `~/.codex/sessions/**/rollout-*.jsonl`, `~/.codex/sessions/**/rollout-*.jsonl.zst`, and `~/.codex/archived_sessions/*.jsonl{,.zst}` token metadata
 - `~/.claude/projects/**/*.jsonl` assistant `message.usage` and `tool_use.name` metadata
 - `~/.claude/tasks/**/*.json` task status/title metadata
 - optional `~/Library/Caches/codexU/claude-code/statusline-snapshot.json`
@@ -40,4 +40,4 @@ codexU must not silently download, install, replace, or relaunch the app as part
 
 ## Derived startup data
 
-The home display cache retains at most two 256 KiB snapshots with usage summaries and bounded task titles/identifiers. It excludes account quota, raw transcripts, prompts, responses and tool arguments; restored tasks do not assert live running state. Files use mode 0600 inside a 0700 directory, with atomic replacement and fsync. The production history pipeline uses a separate SQLite index containing typed statistical facts and parser state under a single-writer lock. It opens original Codex databases read-only. Parser helpers have bounded frames and deadlines. Large Codex message/tool-output bodies are validated as a stream while only allowlisted statistical scalars survive in checkpoints; raw output and message text are discarded. Unknown or unsupported oversized statistical records are marked incomplete rather than silently counted. No usage, path, transcript, or account information is uploaded.
+The home display cache (`~/Library/Caches/codexU/home-snapshot-v2.json`) retains at most two 256 KiB snapshots containing compact daily trend rollups, leadership summaries, and bounded project/tool/skill display names (hashed IDs only, zero raw file paths, zero prompts/replies/tool arguments/account quotas). On a cross-day cold start, historical baselines render immediately while today's metrics stay explicitly pending (`isTodayPending`) rather than showing fabricated zeros or yesterday's totals. Files use mode 0600 inside a 0700 directory with atomic replacement and fsync. Local incremental analytics live in a single-writer SQLite warehouse (`~/Library/Application Support/codexU/warehouse/v1/<root-hash>/mart.sqlite`, mode 0600 inside 0700, `O_NOFOLLOW`, `flock`, 128 MiB `max_page_count` ceiling) storing 15-minute UTC usage buckets, tool/skill counts, and 35-day rolling inference/leadership detail rows—never prompts, replies, or raw transcripts. Compressed `.jsonl.zst` sessions are decoded to unlinked 0600 temporary descriptors inside isolated parser helper processes (`--warehouse-parse-helper`) with bounded frames, responses, and deadlines. Original Codex databases are opened read-only. No usage, path, transcript, or account information is uploaded.

@@ -46,8 +46,10 @@ build: test-leadership-assets
 	cp Resources/model-pricing*.json "$(RESOURCES_DIR)/"
 	cp -R Resources/LeadershipBadges "$(RESOURCES_DIR)/LeadershipBadges"
 	cp -R Resources/Palettes "$(RESOURCES_DIR)/Palettes"
+	cp Sources/ThirdParty/zstd/LICENSE "$(RESOURCES_DIR)/Zstandard-LICENSE"
+	clang -O2 -target $(TARGET_TRIPLE) -c Sources/ThirdParty/zstd/decoder.c -o "$(BUILD_DIR)/zstd-decoder.o"
 	/usr/bin/xattr -dr com.apple.quarantine "$(APP_DIR)" 2>/dev/null || true
-	MACOSX_DEPLOYMENT_TARGET="$(DEPLOYMENT_TARGET)" swiftc -O -parse-as-library $(SWIFTC_TARGET_FLAGS) $(SWIFTC_FEATURE_FLAGS) $(SOURCES) \
+	MACOSX_DEPLOYMENT_TARGET="$(DEPLOYMENT_TARGET)" swiftc -O -parse-as-library $(SWIFTC_TARGET_FLAGS) $(SWIFTC_FEATURE_FLAGS) $(SOURCES) "$(BUILD_DIR)/zstd-decoder.o" \
 		-o "$(MACOS_DIR)/$(APP_NAME)" \
 		-framework Cocoa \
 		-framework Carbon \
@@ -214,6 +216,9 @@ clean:
 clean-dist:
 	rm -rf "$(DIST_DIR)"
 
-.PHONY: test-history-index
+.PHONY: test-history-index test-warehouse
 test-history-index:
 	./scripts/test-history-index.sh
+
+test-warehouse: build
+	"$(MACOS_DIR)/$(APP_NAME)" --self-test-warehouse

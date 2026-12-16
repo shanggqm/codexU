@@ -302,6 +302,8 @@ struct LocalUsage: Equatable {
     let projectBoard: ProjectBoard?
     let toolUsages: [ToolUsage]
     let skillUsages: [SkillUsage]
+    var isTodayPending: Bool = false
+    var historyMissingSources: Int = 0
 }
 
 enum TaskColumnKind: String, Equatable {
@@ -943,12 +945,59 @@ final class UsageStore: ObservableObject {
         isMainWindowActive = isActive
         updateVisualEnergyMode()
         guard hasStarted else { return }
+        homeCoordinator.setWindowVisible(isActive)
         scheduleFullRefreshTimer()
         if isActive {
             refreshIfStale(maximumAge: foregroundFullRefreshInterval)
         }
         updateTaskBoardPollingState(refreshImmediately: isTaskBoardPollingEnabled)
         updateCodexTaskConnection()
+    }
+
+    var isWarehouseConverged: Bool {
+        WarehouseScheduler.shared.isFullyConverged
+    }
+
+    func rebuildLocalWarehouse() {
+        let ctx = RuntimeLoadContext.live(statisticsPreference: statisticsPreference)
+        WarehouseScheduler.shared.rebuildWarehouse(context: ctx)
+    }
+
+    func legacyUsageIndexBytes() -> Int64 {
+        let ctx = RuntimeLoadContext.live(statisticsPreference: statisticsPreference)
+        let legacyDir = UsageHistoryService.indexDirectory(context: ctx)
+        guard FileManager.default.fileExists(atPath: legacyDir.path) else { return 0 }
+        var total: Int64 = 0
+        if let items = try? FileManager.default.contentsOfDirectory(at: legacyDir, includingPropertiesForKeys: [.fileSizeKey]) {
+            for item in items {
+                if let size = (try? item.resourceValues(forKeys: [.fileSizeKey]))?.fileSize {
+                    total += Int64(size)
+                }
+            }
+        }
+        return total
+    }
+
+    @discardableResult
+    func cleanupLegacyUsageIndex() -> Bool {
+        let ctx = RuntimeLoadContext.live(statisticsPreference: statisticsPreference)
+        let legacyDir = UsageHistoryService.indexDirectory(context: ctx)
+        let lockPath = legacyDir.appendingPathComponent("writer.lock").path
+        if FileManager.default.fileExists(atPath: lockPath) {
+            let fd = Darwin.open(lockPath, O_RDWR | O_NOFOLLOW | O_CLOEXEC)
+            if fd >= 0 {
+                let locked = flock(fd, LOCK_EX | LOCK_NB) == 0
+                if locked { _ = flock(fd, LOCK_UN) }
+                Darwin.close(fd)
+                guard locked else { return false }
+            }
+        }
+        do {
+            try FileManager.default.removeItem(at: legacyDir)
+            return true
+        } catch {
+            return false
+        }
     }
 
     private func updateVisualEnergyMode() {
@@ -4419,8 +4468,9 @@ struct UsageWidgetView: View {
                     DetailedTokenMetricCard(
                         title: language.text("今日", "Today"),
                         systemName: "sun.max.fill",
-                        usage: snapshot.local?.detailedUsage?.today,
-                        fallbackTokens: snapshot.local?.todayTokens,
+                        usage: snapshot.local?.isTodayPending == true ? nil : snapshot.local?.detailedUsage?.today,
+                        fallbackTokens: snapshot.local?.isTodayPending == true ? nil : snapshot.local?.todayTokens,
+                        pendingLabel: snapshot.local?.isTodayPending == true ? language.text("今日同步中", "Syncing") : nil,
                         language: language
                     )
                     DetailedTokenMetricCard(
@@ -5173,6 +5223,7 @@ struct SettingsPanelView: View {
                         updateStore: updateStore,
                         language: language
                     )
+                    WarehouseMaintenanceSettingsRows(store: store, language: language)
                 }
                 }
                 .padding(.horizontal, 20)
@@ -7387,6 +7438,7 @@ struct DetailedTokenMetricCard: View {
     let systemName: String
     let usage: PricedTokenUsage?
     let fallbackTokens: Int64?
+    var pendingLabel: String? = nil
     let language: WidgetLanguage
     @Environment(\.visualTokens) private var visualTokens
 
@@ -7410,7 +7462,7 @@ struct DetailedTokenMetricCard: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                Text(formatUSD(usage?.estimatedCostUSD))
+                Text(pendingLabel ?? formatUSD(usage?.estimatedCostUSD))
                     .font(.system(size: 10, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -12129,6 +12181,15 @@ struct codexUMain {
 
         if CommandLine.arguments.contains("--usage-parse-helper") {
             exit(UsageParseHelper.runChild())
+        }
+        if CommandLine.arguments.contains("--warehouse-parse-helper") {
+            exit(WarehouseParseHelper.runChild())
+        }
+        if CommandLine.arguments.contains("--self-test-warehouse") {
+            exit(WarehouseSelfTest.run() ? 0 : 1)
+        }
+        if CommandLine.arguments.contains("--probe-warehouse") {
+            exit(WarehouseProbe.run())
         }
         if CommandLine.arguments.contains("--self-test-home-startup") {
             exit(HomeStartupSelfTest.run() ? 0 : 1)

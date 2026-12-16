@@ -123,12 +123,17 @@ enum ModelUsageAreaSeriesBuilder {
 
         let visibleDateIDs = Set(dateBuckets.map(\.id))
         let recentDateIDs = Set(dateBuckets.suffix(7).map(\.id))
-        let sortedTrends = modelTrends
+        let activeTrends = modelTrends
             .filter { trend in
                 trend.dayBuckets.contains { bucket in
                     visibleDateIDs.contains(bucket.id) && bucket.tokens > 0
                 }
             }
+        let preAggregatedOthers = activeTrends.filter {
+            $0.id == otherModelID || $0.model == otherModelID
+        }
+        let sortedTrends = activeTrends
+            .filter { $0.id != otherModelID && $0.model != otherModelID }
             .sorted { lhs, rhs in
                 sortModels(
                     lhs,
@@ -138,7 +143,7 @@ enum ModelUsageAreaSeriesBuilder {
                 )
             }
         let visible = Array(sortedTrends.prefix(visibleModelLimit))
-        let remainder = Array(sortedTrends.dropFirst(visibleModelLimit))
+        let remainder = Array(sortedTrends.dropFirst(visibleModelLimit)) + preAggregatedOthers
 
         var result = visible.map {
             makeSeries(
@@ -225,6 +230,13 @@ enum ModelUsageAreaSeriesBuilder {
             )
         }
 
+        let usesRef = trends.contains { trend in
+            if trend.id == otherModelID || trend.model == otherModelID {
+                return false
+            }
+            return modelUsageUsesReferencePricing(trend.model)
+        } || buckets.contains { $0.usage.usesReferencePricing }
+
         return ModelUsageAreaSeries(
             id: id,
             model: model,
@@ -233,8 +245,7 @@ enum ModelUsageAreaSeriesBuilder {
             activeDayCount: buckets.filter { $0.tokens > 0 }.count,
             sourceQuality: sourceQuality,
             costAvailable: sourceQuality == .detailed,
-            usesReferencePricing: sourceQuality == .detailed
-                && trends.contains { modelUsageUsesReferencePricing($0.model) }
+            usesReferencePricing: sourceQuality == .detailed && usesRef
         )
     }
 }

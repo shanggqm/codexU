@@ -8,15 +8,18 @@ struct HomeLoaders {
     var leadership: (RuntimeLoadContext) -> LeadershipDashboardSnapshot
     var save: (MultiRuntimeUsageSnapshot, RuntimeLoadContext) -> Void
     var usesHistoryIndex = false
+    var usesWarehouse = false
 
     static var live: HomeLoaders {
         HomeLoaders(
-            restore: { HomeSnapshotStore().read(context: $0) },
+            restore: { HomeSnapshotStore().readV2(context: $0)?.snapshot },
             quota: { MultiRuntimeUsageReader().loadQuota(scope: $0, context: $1) },
             tasks: { HomeTaskReader.read(scope: $0, context: $1) },
             local: { MultiRuntimeUsageReader().loadLocal(scope: $0, context: $1) },
             leadership: { LeadershipDataReader().load(context: $0) },
-            save: { _ = HomeSnapshotStore().write($0, context: $1) }, usesHistoryIndex: true
+            save: { _ = HomeSnapshotStore().writeV2($0, context: $1) },
+            usesHistoryIndex: false,
+            usesWarehouse: true
         )
     }
 }
@@ -69,6 +72,12 @@ final class UsageRefreshCoordinator {
                 self.restorationComplete = true
                 if self.epoch == restoreEpoch, let restored { self.restore(restored) }
                 self.publish(save: true)
+                // Warehouse mode launches T0.5 + P0 hot-today immediately after first-frame restore (no 4.1s wait).
+                if self.loaders.usesWarehouse {
+                    self.historyStart?.cancel()
+                    self.historyStart = nil
+                    self.startHistory()
+                }
             }
         }
         refresh(context: context)
@@ -81,16 +90,26 @@ final class UsageRefreshCoordinator {
         historyStart?.cancel()
         pendingSave?.cancel()
         if loaders.usesHistoryIndex { UsageHistoryService.shared.stop() }
+        if loaders.usesWarehouse { WarehouseScheduler.shared.stop() }
         onChange = nil
+    }
+
+    func setWindowVisible(_ visible: Bool) {
+        guard active, loaders.usesWarehouse else { return }
+        WarehouseScheduler.shared.trigger(.visibilityChanged(visible))
     }
 
     func refresh(context: RuntimeLoadContext) {
         dispatchPrecondition(condition: .onQueue(.main))
         guard active else { return }
         let previous = self.context
-        let changed = previous.map { !sameStatistics($0, context) } ?? false
+        let timeZoneOrHomeChanged = previous.map { !sameRootAndTimeZone($0, context) } ?? false
+        let dayOnlyChanged = previous.map {
+            sameRootAndTimeZone($0, context) && $0.statistics.dayKey(for: $0.now) != context.statistics.dayKey(for: context.now)
+        } ?? false
+        let changed = timeZoneOrHomeChanged || dayOnlyChanged
         self.context = context
-        if changed {
+        if timeZoneOrHomeChanged {
             epoch &+= 1
             for scope in RuntimeScope.allCases {
                 if let runtime = runtimes[scope] {
@@ -101,6 +120,34 @@ final class UsageRefreshCoordinator {
             }
             leadership = .empty
             statuses[.init(scope: nil, kind: .leadership)] = HomeLoadStatus()
+        } else if dayOnlyChanged {
+            epoch &+= 1
+            for scope in RuntimeScope.allCases {
+                if let runtime = runtimes[scope] {
+                    let sanitized = runtime.snapshot.local?.sanitizedForCrossDayBaseline()
+                    runtimes[scope] = runtimeWith(runtime, local: sanitized, taskBoard: nil)
+                    if let sanitized {
+                        var st = statuses[.init(scope: scope, kind: .local)] ?? HomeLoadStatus()
+                        st.phase = .cached
+                        st.isTodayPending = true
+                        st.hasDetails = sanitized.hasHistoricalDetails || st.hasDetails
+                        statuses[.init(scope: scope, kind: .local)] = st
+                    } else {
+                        statuses[.init(scope: scope, kind: .local)] = HomeLoadStatus()
+                    }
+                }
+                statuses[.init(scope: scope, kind: .tasks)] = HomeLoadStatus()
+            }
+            if leadership.defaultReport != nil {
+                leadership = leadership.sanitizedForCrossDayBaseline()
+                var lst = statuses[.init(scope: nil, kind: .leadership)] ?? HomeLoadStatus()
+                lst.phase = .cached
+                lst.isTodayPending = true
+                statuses[.init(scope: nil, kind: .leadership)] = lst
+            } else {
+                leadership = .empty
+                statuses[.init(scope: nil, kind: .leadership)] = HomeLoadStatus()
+            }
         }
         // Repeated clicks never postpone an existing deadline or enqueue a
         // second expensive read behind the one already running.
@@ -128,7 +175,11 @@ final class UsageRefreshCoordinator {
         let leaderKey = HomeDataKey(scope: nil, kind: .leadership)
         if !historyRunning { statuses[leaderKey, default: HomeLoadStatus()].begin() }
         if !historyRunning || changed { historyRequested = true }
-        scheduleHistory()
+        if loaders.usesWarehouse && restorationComplete {
+            startHistory()
+        } else {
+            scheduleHistory()
+        }
         publish()
     }
 
@@ -137,9 +188,13 @@ final class UsageRefreshCoordinator {
         launchFast(scope: scope, kind: .tasks)
     }
 
-    private func sameStatistics(_ a: RuntimeLoadContext, _ b: RuntimeLoadContext) -> Bool {
+    private func sameRootAndTimeZone(_ a: RuntimeLoadContext, _ b: RuntimeLoadContext) -> Bool {
         a.homeDirectory == b.homeDirectory
             && a.statistics.resolvedIdentifier == b.statistics.resolvedIdentifier
+    }
+
+    private func sameStatistics(_ a: RuntimeLoadContext, _ b: RuntimeLoadContext) -> Bool {
+        sameRootAndTimeZone(a, b)
             && a.statistics.dayKey(for: a.now) == b.statistics.dayKey(for: b.now)
     }
 
@@ -258,8 +313,63 @@ final class UsageRefreshCoordinator {
         publish(save: true)
     }
 
+    func acceptWarehousePublication(_ pub: WarehouseViewPublication) {
+        let scope = pub.scope
+        let key = HomeDataKey(scope: scope, kind: .local)
+        if let local = pub.local {
+            let old = runtimes[scope] ?? emptyRuntime(scope)
+            runtimes[scope] = runtimeWith(old, local: local, taskBoard: old.snapshot.taskBoard, observedAt: pub.observedAt)
+            statuses[key] = HomeLoadStatus(
+                phase: pub.isTodayPending ? .cached : .ready,
+                observedAt: pub.observedAt,
+                hasDetails: local.hasHistoricalDetails || statuses[key]?.hasDetails == true,
+                historyError: nil,
+                isTodayPending: pub.isTodayPending,
+                missingSources: pub.coverage.missingSources + pub.coverage.corruptSources,
+                isBackfilling: !pub.isFullyConverged
+            )
+        } else if !pub.isFullyConverged {
+            statuses[key, default: HomeLoadStatus()].phase = .background
+        } else if statuses[key]?.observedAt == nil {
+            statuses[key] = HomeLoadStatus(phase: .unavailable, observedAt: nil, hasDetails: true)
+        }
+
+        let leadershipKey = HomeDataKey(scope: nil, kind: .leadership)
+        if let value = pub.leadership, value.defaultReport != nil {
+            leadership = value
+            statuses[leadershipKey] = HomeLoadStatus(
+                phase: pub.isTodayPending ? .cached : .ready,
+                observedAt: value.refreshedAt,
+                hasDetails: true,
+                historyError: nil,
+                isTodayPending: pub.isTodayPending,
+                missingSources: pub.leadershipMissingSources,
+                isBackfilling: !pub.isFullyConverged
+            )
+        } else if !pub.isFullyConverged && statuses[leadershipKey]?.observedAt == nil {
+            statuses[leadershipKey, default: HomeLoadStatus()].phase = .background
+        }
+        publish(save: !pub.isTodayPending)
+    }
+
     private func startHistory() {
         guard active, let context, !historyRunning else { return }
+        if loaders.usesWarehouse {
+            historyRequested = false
+            let requestEpoch = epoch
+            WarehouseScheduler.shared.subscribe(context: context, forceHotCheck: true, onFailure: { [weak self] error in
+                DispatchQueue.main.async {
+                    guard let self, self.active, self.epoch == requestEpoch else { return }
+                    self.acceptHistoryFailure(error)
+                }
+            }) { [weak self] pub in
+                DispatchQueue.main.async {
+                    guard let self, self.active, self.epoch == requestEpoch else { return }
+                    self.acceptWarehousePublication(pub)
+                }
+            }
+            return
+        }
         if loaders.usesHistoryIndex {
             historyRequested = false
             let requestEpoch = epoch
@@ -331,7 +441,13 @@ final class UsageRefreshCoordinator {
                 let old = runtimes[scope] ?? emptyRuntime(scope)
                 runtimes[scope] = runtimeWith(old, local: local, taskBoard: old.snapshot.taskBoard,
                                               observedAt: runtime.snapshot.refreshedAt)
-                statuses[localKey] = HomeLoadStatus(phase: .cached, observedAt: runtime.snapshot.refreshedAt)
+                statuses[localKey] = HomeLoadStatus(
+                    phase: .cached,
+                    observedAt: runtime.snapshot.refreshedAt,
+                    hasDetails: local.hasHistoricalDetails,
+                    isTodayPending: local.isTodayPending,
+                    missingSources: local.historyMissingSources
+                )
             }
             let taskKey = HomeDataKey(scope: scope, kind: .tasks)
             if statuses[taskKey]?.observedAt == nil, let board = runtime.snapshot.taskBoard {
@@ -342,7 +458,14 @@ final class UsageRefreshCoordinator {
         let key = HomeDataKey(scope: nil, kind: .leadership)
         if statuses[key]?.observedAt == nil, saved.leadership.defaultReport != nil {
             leadership = saved.leadership
-            statuses[key] = HomeLoadStatus(phase: .cached, observedAt: saved.leadership.refreshedAt)
+            let todayMissing = saved.leadership.report(period: .today) == nil
+                && saved.runtimes.contains(where: { $0.snapshot.local?.isTodayPending == true })
+            statuses[key] = HomeLoadStatus(
+                phase: .cached,
+                observedAt: saved.leadership.refreshedAt,
+                hasDetails: saved.leadership.hasChartDetails,
+                isTodayPending: todayMissing
+            )
         }
         publish()
     }
@@ -392,6 +515,7 @@ private extension LocalUsage {
         return LocalUsage(lifetimeTokens: lifetimeTokens, todayTokens: todayTokens, sevenDayTokens: sevenDayTokens,
             threadCount: threadCount, lastUpdatedAt: lastUpdatedAt, dailyBuckets: dailyBuckets, recentThreads: recentThreads,
             detailedUsage: detailedUsage, usageTrend: usageTrend, inferencePerformance: previous.inferencePerformance,
-            projectBoard: previous.projectBoard, toolUsages: previous.toolUsages, skillUsages: previous.skillUsages)
+            projectBoard: previous.projectBoard, toolUsages: previous.toolUsages, skillUsages: previous.skillUsages,
+            isTodayPending: isTodayPending, historyMissingSources: historyMissingSources)
     }
 }

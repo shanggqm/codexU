@@ -1,0 +1,626 @@
+import Foundation
+
+enum WarehouseTriggerReason: Equatable {
+    case appOpen
+    case manualRefresh
+    case periodicTick
+    case dayRollover
+    case timeZoneOrPricingChanged
+    case visibilityChanged(Bool)
+}
+
+/// Application-lifetime single-writer owner of `warehouse/v1/mart.sqlite`.
+/// Orchestrates:
+/// - T0.5 immediate pre-ingest read (<15ms, guarded by `last_hot_scan_day`)
+/// - T1 P0 hot-today priority ingest (target 1-2s)
+/// - T2 P1/P2 reverse-chronological backfill with milestone publications (7d / 30d / complete)
+/// - T3 adaptive periodic O(1) stat polling (60s visible / 300s hidden, 0 SQLite writes when idle) + daily T+1 compaction.
+final class WarehouseScheduler {
+    static let shared = WarehouseScheduler()
+
+    private let writer = DispatchQueue(label: "codexU.warehouse.writer", qos: .utility, autoreleaseFrequency: .workItem)
+    private var context: RuntimeLoadContext?
+    private var contextKey: String?
+    private var epoch: UInt64 = 0
+    private var store: WarehouseStore?
+    private var worker: WarehouseIngestWorker?
+    private var builder: WarehouseViewBuilder?
+    private let detector = WarehouseChangeDetector()
+
+    private var onUpdate: ((WarehouseViewPublication) -> Void)?
+    private var onFailure: ((UsageIndexError) -> Void)?
+
+    private var lastStatFingerprint = WarehouseStatFingerprint()
+    private var projectPathByKey: [String: String] = [:]
+    private var locatorByKey: [String: DiscoveredSourceMeta] = [:]
+    private var hotQueue: [DiscoveredSourceMeta] = []
+    private var backfillQueue: [DiscoveredSourceMeta] = []
+    private var pendingByKey: [String: DiscoveredSourceMeta] = [:]
+
+    private var isVisible = true
+    private var pumpScheduled = false
+    private var timer: DispatchSourceTimer?
+    private var lastMilestonePublishUptime: TimeInterval = 0
+    private var hotPhasePendingForToday = true
+    private var lastHotScanAt: Date?
+    private let convergedLock = NSLock()
+    private var _convergedState = false
+    private var convergedState: Bool {
+        get {
+            convergedLock.lock()
+            defer { convergedLock.unlock() }
+            return _convergedState
+        }
+        set {
+            convergedLock.lock()
+            _convergedState = newValue
+            convergedLock.unlock()
+        }
+    }
+
+    private let foregroundPollSeconds: Double = 60
+    private let backgroundPollSeconds: Double = 300
+
+    var isFullyConverged: Bool {
+        convergedState
+    }
+
+    func subscribe(
+        context: RuntimeLoadContext,
+        forceHotCheck: Bool = false,
+        onFailure: ((UsageIndexError) -> Void)? = nil,
+        onUpdate: @escaping (WarehouseViewPublication) -> Void
+    ) {
+        writer.async {
+            self.onUpdate = onUpdate
+            self.onFailure = onFailure
+            let nextKey = context.homeDirectory.standardizedFileURL.path + "\n"
+                + context.cacheDirectory.path + "\n"
+                + context.statistics.resolvedIdentifier + "\n"
+                + context.statistics.dayKey(for: context.now)
+            let prevContext = self.context
+            self.context = context
+
+            if self.contextKey == nextKey && self.store != nil {
+                // Same day & timezone: explicit refresh checks hot sources immediately; silent no-op publishes right away (P1-4).
+                let mode: WarehouseDetectionMode = forceHotCheck ? .hotTodayOnly : .diffIfStatChanged
+                self.runDetectAndSchedule(mode: mode, epoch: self.epoch, notifyIfIdle: true)
+                return
+            }
+
+            let sameRoot = prevContext?.homeDirectory.standardizedFileURL == context.homeDirectory.standardizedFileURL
+                && prevContext?.cacheDirectory == context.cacheDirectory
+            self.contextKey = nextKey
+
+            if sameRoot, self.store != nil {
+                // Distinguish pure timezone switch (0 SQLite writes even across dateline, AC-07) from same-TZ day rollover (P1-3).
+                let tzChanged = prevContext.map {
+                    $0.statistics.resolvedIdentifier != context.statistics.resolvedIdentifier
+                } ?? false
+                if tzChanged {
+                    self.publishViews(
+                        epoch: self.epoch,
+                        forceTodayPending: self.hotPhasePendingForToday,
+                        baselineDate: self.hotPhasePendingForToday ? self.lastHotScanAt : nil
+                    )
+                    return
+                }
+                let dayChanged = prevContext.map {
+                    $0.statistics.dayKey(for: $0.now) != context.statistics.dayKey(for: context.now)
+                } ?? false
+                if dayChanged {
+                    self.hotPhasePendingForToday = true
+                    self.publishViews(epoch: self.epoch, forceTodayPending: true, baselineDate: self.lastHotScanAt)
+                    self.runDetectAndSchedule(mode: .hotTodayOnly, epoch: self.epoch, notifyIfIdle: true)
+                } else {
+                    self.publishViews(
+                        epoch: self.epoch,
+                        forceTodayPending: self.hotPhasePendingForToday,
+                        baselineDate: self.hotPhasePendingForToday ? self.lastHotScanAt : nil
+                    )
+                }
+                return
+            }
+
+            // Fresh open or root directory switch
+            self.epoch &+= 1
+            let activeEpoch = self.epoch
+            self.teardownLocked()
+            self.openAndBootstrap(context: context, epoch: activeEpoch)
+        }
+    }
+
+    func trigger(_ reason: WarehouseTriggerReason) {
+        writer.async {
+            guard self.store != nil, let baseContext = self.context else { return }
+            let live = self.liveContext(from: baseContext)
+            self.context = live
+            let activeEpoch = self.epoch
+            switch reason {
+            case .visibilityChanged(let visible):
+                self.isVisible = visible
+                self.rescheduleTimer(epoch: activeEpoch)
+                if visible {
+                    self.runDetectAndSchedule(mode: .diffIfStatChanged, epoch: activeEpoch)
+                }
+            case .appOpen, .manualRefresh:
+                self.runDetectAndSchedule(mode: .hotTodayOnly, epoch: activeEpoch, notifyIfIdle: true)
+            case .dayRollover:
+                self.hotPhasePendingForToday = true
+                self.publishViews(epoch: activeEpoch, forceTodayPending: true, baselineDate: self.lastHotScanAt)
+                self.runDetectAndSchedule(mode: .hotTodayOnly, epoch: activeEpoch, notifyIfIdle: true)
+            case .timeZoneOrPricingChanged:
+                self.publishViews(
+                    epoch: activeEpoch,
+                    forceTodayPending: self.hotPhasePendingForToday,
+                    baselineDate: self.hotPhasePendingForToday ? self.lastHotScanAt : nil
+                )
+            case .periodicTick:
+                let todayKey = live.statistics.dayKey(for: live.now)
+                let lastReconcile = try? self.store?.meta("last_reconcile_day")
+                let mode: WarehouseDetectionMode = (lastReconcile != todayKey && self.isVisible)
+                    ? .dailyReconcile
+                    : .diffIfStatChanged
+                self.runDetectAndSchedule(mode: mode, epoch: activeEpoch)
+            }
+        }
+    }
+
+    func stop(completion: (() -> Void)? = nil) {
+        writer.async {
+            self.epoch &+= 1
+            self.contextKey = nil
+            self.onUpdate = nil
+            self.onFailure = nil
+            self.teardownLocked()
+            completion?()
+        }
+    }
+
+    /// Diagnostic action: wipes `warehouse/v1/<root>` and starts a clean reverse-chronological rebuild.
+    func rebuildWarehouse(context: RuntimeLoadContext) {
+        writer.async {
+            self.epoch &+= 1
+            let activeEpoch = self.epoch
+            self.teardownLocked()
+            let dir = WarehouseStore.warehouseDirectory(context: context)
+            try? FileManager.default.removeItem(at: dir)
+            self.context = context
+            self.openAndBootstrap(context: context, epoch: activeEpoch)
+        }
+    }
+
+    /// Synchronous bounded catch-up used by `--dump-json` and self-tests.
+    static func runBoundedSync(
+        context: RuntimeLoadContext,
+        deadlineSeconds: Double = 8,
+        mode: WarehouseDetectionMode = .dailyReconcile
+    ) throws -> (codex: LocalUsage?, claude: LocalUsage?, leadership: LeadershipDashboardSnapshot?, dbBytes: Int64) {
+        let dir = WarehouseStore.warehouseDirectory(context: context)
+        let store = try WarehouseStore(directory: dir)
+        let detector = WarehouseChangeDetector()
+        let worker = WarehouseIngestWorker(store: store, detector: detector)
+        defer { worker.stopHelpers() }
+        let builder = WarehouseViewBuilder(store: store)
+        try builder.migrateLegacyInferenceRecordingStart(home: context.homeDirectory)
+
+        let known = try store.allCursorDigests()
+        let detection = try detector.detect(context: context, previous: WarehouseStatFingerprint(), knownCursors: known, mode: mode)
+        try worker.markDisappeared(detection.disappearedPKs)
+
+        let codexDB = WarehouseChangeDetector.resolveCodexStateDB(home: context.homeDirectory)
+        var locatorMap = detection.locatorByKey
+        var hotQueue = detection.hotSources
+        var backfillQueue = detection.backfillSources
+        let deadline = ProcessInfo.processInfo.systemUptime + deadlineSeconds
+
+        func enqueueInvalidated(_ pks: [Int64], intoHot: Bool) {
+            for pk in pks {
+                guard let cur = try? store.loadCursor(sourcePK: pk) else { continue }
+                let k = "\(cur.runtime):\(cur.logicalID)"
+                let resolved: DiscoveredSourceMeta? = locatorMap[k]
+                    ?? (cur.runtime == "codex" ? codexDB.flatMap { try? detector.lookupSingleCodexThread(databaseURL: $0, logicalID: cur.logicalID) } : nil)
+                guard let meta = resolved else { continue }
+                locatorMap[k] = meta
+                if intoHot {
+                    if !hotQueue.contains(where: { $0.runtime == meta.runtime && $0.logicalID == meta.logicalID }) {
+                        hotQueue.append(meta)
+                    }
+                } else {
+                    if !backfillQueue.contains(where: { $0.runtime == meta.runtime && $0.logicalID == meta.logicalID }) {
+                        backfillQueue.append(meta)
+                    }
+                }
+            }
+        }
+
+        while !hotQueue.isEmpty && ProcessInfo.processInfo.systemUptime < deadline {
+            let meta = hotQueue.removeFirst()
+            let res = try worker.processOneBatch(meta: meta, codexStateDB: codexDB, now: context.now)
+            if !res.invalidatedSourcePKs.isEmpty {
+                enqueueInvalidated(res.invalidatedSourcePKs, intoHot: true)
+            }
+            if let promoted = res.promotedParent {
+                hotQueue.removeAll { $0.runtime == promoted.runtime && $0.logicalID == promoted.logicalID }
+                backfillQueue.removeAll { $0.runtime == promoted.runtime && $0.logicalID == promoted.logicalID }
+                hotQueue.insert(meta, at: 0)
+                hotQueue.insert(promoted, at: 0)
+            } else if !res.completedSource && !res.awaitingNewline {
+                hotQueue.insert(meta, at: 0)
+            }
+        }
+        if hotQueue.isEmpty {
+            try store.setMeta("last_hot_scan_day", value: context.statistics.dayKey(for: context.now))
+            try store.setMeta("last_hot_scan_at_ms", value: String(Int64(context.now.timeIntervalSince1970 * 1000)))
+        }
+        while !backfillQueue.isEmpty && ProcessInfo.processInfo.systemUptime < deadline {
+            let meta = backfillQueue.removeFirst()
+            let res = try worker.processOneBatch(meta: meta, codexStateDB: codexDB, now: context.now)
+            if !res.invalidatedSourcePKs.isEmpty {
+                enqueueInvalidated(res.invalidatedSourcePKs, intoHot: false)
+            }
+            if let promoted = res.promotedParent {
+                backfillQueue.removeAll { $0.runtime == promoted.runtime && $0.logicalID == promoted.logicalID }
+                backfillQueue.insert(meta, at: 0)
+                backfillQueue.insert(promoted, at: 0)
+            } else if !res.completedSource && !res.awaitingNewline {
+                backfillQueue.insert(meta, at: 0)
+            }
+        }
+        if hotQueue.isEmpty && backfillQueue.isEmpty && detection.scanComplete {
+            try store.setMeta("last_reconcile_day", value: context.statistics.dayKey(for: context.now))
+        }
+        let todayDone = (try store.meta("last_hot_scan_day")) == context.statistics.dayKey(for: context.now)
+        let codex = try builder.buildLocalUsage(scope: .codex, context: context, projectPathByKey: detection.projectPathByKey, isTodayPending: !todayDone).local
+        let claude = try builder.buildLocalUsage(scope: .claudeCode, context: context, projectPathByKey: detection.projectPathByKey, isTodayPending: !todayDone).local
+        let lead = try builder.buildLeadership(context: context, isTodayPending: !todayDone).snapshot
+        return (codex, claude, lead, store.databaseByteSize())
+    }
+
+    // MARK: - Internal Lifecycle & Pump
+
+    private func openAndBootstrap(context: RuntimeLoadContext, epoch: UInt64) {
+        do {
+            let dir = WarehouseStore.warehouseDirectory(context: context)
+            let store = try WarehouseStore(directory: dir)
+            let worker = WarehouseIngestWorker(store: store, detector: detector)
+            let builder = WarehouseViewBuilder(store: store)
+            self.store = store
+            self.worker = worker
+            self.builder = builder
+            self.lastStatFingerprint = WarehouseStatFingerprint()
+
+            try builder.migrateLegacyInferenceRecordingStart(home: context.homeDirectory)
+
+            // Check pricing longContextThreshold signature: rate changes are free (<15ms), threshold changes trigger gentle rebuild.
+            let currentThresholdSig = ModelPricingCatalog.shared.thresholdSignature
+            let savedThresholdSig = try store.meta("pricing_threshold_hash")
+            if let savedThresholdSig, savedThresholdSig != currentThresholdSig {
+                try store.transaction {
+                    try store.execute("UPDATE source_cursor SET needs_rebuild = 1, status = 'pending' WHERE status <> 'missing_preserved'")
+                    try store.setMeta("pricing_threshold_hash", value: currentThresholdSig)
+                }
+            } else if savedThresholdSig == nil {
+                try store.setMeta("pricing_threshold_hash", value: currentThresholdSig)
+            }
+
+            // T0.5: Immediately publish existing warehouse views (~15ms) guarded by `last_hot_scan_day` (R2-P1-1)
+            let todayKey = context.statistics.dayKey(for: context.now)
+            let lastHotDay = try store.meta("last_hot_scan_day")
+            self.hotPhasePendingForToday = (lastHotDay != todayKey)
+            let baselineDate: Date? = (try store.meta("last_hot_scan_at_ms")).flatMap(Int64.init).map {
+                Date(timeIntervalSince1970: Double($0) / 1000.0)
+            }
+            self.lastHotScanAt = baselineDate
+            let hasReconcileDay = (try store.meta("last_reconcile_day")) != nil
+            let pendingCount = (try store.scalar("SELECT COUNT(*) FROM source_cursor WHERE status = 'pending'")) ?? 1
+            self.convergedState = hasReconcileDay && pendingCount == 0
+            self.publishViews(epoch: epoch, forceTodayPending: self.hotPhasePendingForToday, baselineDate: baselineDate)
+
+            // T1: Immediately run P0 hot-today detection (<2ms) before full backfill
+            self.runDetectAndSchedule(mode: .hotTodayOnly, epoch: epoch, notifyIfIdle: true)
+            self.rescheduleTimer(epoch: epoch)
+        } catch let err as UsageIndexError {
+            reportError(err, epoch: epoch)
+        } catch {
+            reportError(.databaseFailure, epoch: epoch)
+        }
+    }
+
+    private func liveContext(from base: RuntimeLoadContext, now: Date = Date()) -> RuntimeLoadContext {
+        RuntimeLoadContext(
+            now: now,
+            homeDirectory: base.homeDirectory,
+            cacheDirectory: base.cacheDirectory,
+            statistics: StatisticsContext(preference: base.statistics.preference, now: now)
+        )
+    }
+
+    private func runDetectAndSchedule(mode: WarehouseDetectionMode, epoch: UInt64, notifyIfIdle: Bool = false) {
+        guard self.epoch == epoch, let store, let baseContext = self.context, let worker else { return }
+        let context = liveContext(from: baseContext)
+        self.context = context
+        do {
+            let known = try store.allCursorDigests()
+            let detection = try detector.detect(
+                context: context, previous: lastStatFingerprint, knownCursors: known, mode: mode
+            )
+            // Keep project path & source locator lookup fresh in memory without writing to SQLite
+            for (k, v) in detection.projectPathByKey { projectPathByKey[k] = v }
+            for (k, v) in detection.locatorByKey { locatorByKey[k] = v }
+
+            if mode != .hotTodayOnly && detection.scanComplete {
+                lastStatFingerprint = detection.newFingerprint
+            }
+
+            if !detection.disappearedPKs.isEmpty {
+                try worker.markDisappeared(detection.disappearedPKs)
+            }
+
+            for meta in detection.hotSources {
+                let key = "\(meta.runtime):\(meta.logicalID)"
+                if pendingByKey[key] == nil {
+                    pendingByKey[key] = meta
+                    hotQueue.append(meta)
+                }
+            }
+            for meta in detection.backfillSources {
+                let key = "\(meta.runtime):\(meta.logicalID)"
+                if pendingByKey[key] == nil {
+                    pendingByKey[key] = meta
+                    backfillQueue.append(meta)
+                }
+            }
+
+            if mode == .hotTodayOnly && hotQueue.isEmpty {
+                // Today had 0 changes -> immediately clear today-pending flag & publish real today (even if genuinely 0!)
+                markHotTodayComplete(context: context, epoch: epoch)
+                // Now kick off regular diff/reconcile for any historical delta
+                let todayKey = context.statistics.dayKey(for: context.now)
+                let lastReconcile = try store.meta("last_reconcile_day")
+                let nextMode: WarehouseDetectionMode = (lastReconcile != todayKey) ? .dailyReconcile : .diffIfStatChanged
+                runDetectAndSchedule(mode: nextMode, epoch: epoch, notifyIfIdle: false)
+                return
+            }
+
+            if mode == .dailyReconcile && detection.scanComplete {
+                let todayKey = context.statistics.dayKey(for: context.now)
+                if (try store.meta("last_reconcile_day")) != todayKey {
+                    try store.runDailyCompaction(nowMs: Int64(context.now.timeIntervalSince1970 * 1000))
+                    try store.setMeta("last_reconcile_day", value: todayKey)
+                }
+            }
+
+            if !hotQueue.isEmpty || !backfillQueue.isEmpty {
+                convergedState = false
+                schedulePump(epoch: epoch)
+            } else {
+                convergedState = ((try? store.meta("last_reconcile_day")) != nil)
+                    && (((try? store.scalar("SELECT COUNT(*) FROM source_cursor WHERE status = 'pending'")) ?? 1) == 0)
+                if notifyIfIdle {
+                    publishViews(
+                        epoch: epoch,
+                        forceTodayPending: hotPhasePendingForToday,
+                        baselineDate: hotPhasePendingForToday ? lastHotScanAt : nil
+                    )
+                }
+            }
+        } catch let err as UsageIndexError {
+            reportError(err, epoch: epoch)
+        } catch {
+            reportError(.databaseFailure, epoch: epoch)
+        }
+    }
+
+    private func enqueueInvalidatedSources(_ sourcePKs: [Int64], intoHot: Bool, codexStateDB: URL?) {
+        guard let store else { return }
+        for pk in sourcePKs {
+            guard let cur = try? store.loadCursor(sourcePK: pk) else { continue }
+            let k = "\(cur.runtime):\(cur.logicalID)"
+            let resolved: DiscoveredSourceMeta? = locatorByKey[k]
+                ?? (cur.runtime == "codex" ? codexStateDB.flatMap { try? detector.lookupSingleCodexThread(databaseURL: $0, logicalID: cur.logicalID) } : nil)
+            guard let meta = resolved else { continue }
+            locatorByKey[k] = meta
+            if pendingByKey[k] == nil {
+                pendingByKey[k] = meta
+                if intoHot {
+                    hotQueue.append(meta)
+                } else {
+                    backfillQueue.append(meta)
+                }
+            }
+        }
+    }
+
+    private func schedulePump(epoch: UInt64) {
+        guard self.epoch == epoch, !pumpScheduled else { return }
+        pumpScheduled = true
+        let delay: TimeInterval = hotQueue.isEmpty ? (isVisible ? 0.01 : 0.25) : 0.0
+        writer.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            self.pumpScheduled = false
+            self.pumpOneStep(epoch: epoch)
+        }
+    }
+
+    private func pumpOneStep(epoch: UInt64) {
+        guard self.epoch == epoch, let store, let worker, let context else { return }
+
+        // Pause cold historical backfill when window is hidden (keep P0 hot queue running if any)
+        let nextMeta: DiscoveredSourceMeta
+        let wasHot: Bool
+        if !hotQueue.isEmpty {
+            nextMeta = hotQueue.removeFirst()
+            wasHot = true
+        } else if !backfillQueue.isEmpty && (isVisible || hotPhasePendingForToday) {
+            nextMeta = backfillQueue.removeFirst()
+            wasHot = false
+        } else {
+            return
+        }
+
+        let key = "\(nextMeta.runtime):\(nextMeta.logicalID)"
+        let codexDB = WarehouseChangeDetector.resolveCodexStateDB(home: context.homeDirectory)
+
+        do {
+            let stepNow = Date()
+            let res = try worker.processOneBatch(meta: nextMeta, codexStateDB: codexDB, now: stepNow)
+            if !res.invalidatedSourcePKs.isEmpty {
+                enqueueInvalidatedSources(res.invalidatedSourcePKs, intoHot: wasHot, codexStateDB: codexDB)
+            }
+            if let promoted = res.promotedParent {
+                let pKey = "\(promoted.runtime):\(promoted.logicalID)"
+                hotQueue.removeAll { $0.runtime == promoted.runtime && $0.logicalID == promoted.logicalID }
+                backfillQueue.removeAll { $0.runtime == promoted.runtime && $0.logicalID == promoted.logicalID }
+                pendingByKey[pKey] = promoted
+                // Put child back behind its promoted parent (always ahead of child to prevent livelock)
+                if wasHot {
+                    hotQueue.insert(nextMeta, at: 0)
+                    hotQueue.insert(promoted, at: 0)
+                } else {
+                    backfillQueue.insert(nextMeta, at: 0)
+                    backfillQueue.insert(promoted, at: 0)
+                }
+            } else if res.awaitingNewline {
+                // Unterminated tail line (actively streaming): exit tight pump to avoid 0ms spin loop; next poll resumes cleanly.
+                pendingByKey.removeValue(forKey: key)
+            } else if !res.completedSource {
+                if wasHot { hotQueue.insert(nextMeta, at: 0) }
+                else { backfillQueue.insert(nextMeta, at: 0) }
+            } else {
+                pendingByKey.removeValue(forKey: key)
+            }
+
+            if wasHot && hotQueue.isEmpty {
+                // P0 hot partition finished! Publish real today immediately (target 1-2s)
+                let live = liveContext(from: context, now: stepNow)
+                self.context = live
+                markHotTodayComplete(context: live, epoch: epoch)
+                // Follow up with non-hot diff/reconcile once P0 is published
+                let todayKey = live.statistics.dayKey(for: live.now)
+                let lastReconcile = try store.meta("last_reconcile_day")
+                let followMode: WarehouseDetectionMode = (lastReconcile != todayKey) ? .dailyReconcile : .diffIfStatChanged
+                runDetectAndSchedule(mode: followMode, epoch: epoch)
+            } else if !wasHot && backfillQueue.isEmpty {
+                convergedState = ((try? store.meta("last_reconcile_day")) != nil)
+                    && (((try? store.scalar("SELECT COUNT(*) FROM source_cursor WHERE status = 'pending'")) ?? 1) == 0)
+                publishViews(
+                    epoch: epoch,
+                    forceTodayPending: hotPhasePendingForToday,
+                    baselineDate: hotPhasePendingForToday ? lastHotScanAt : nil
+                )
+            } else if res.dataChanged {
+                // Periodic milestone publish during cold bootstrap (every ~2s) so user sees progressive 7d -> 30d -> all
+                let nowUptime = ProcessInfo.processInfo.systemUptime
+                if nowUptime - lastMilestonePublishUptime >= 2.0 {
+                    lastMilestonePublishUptime = nowUptime
+                    publishViews(
+                        epoch: epoch,
+                        forceTodayPending: hotPhasePendingForToday,
+                        baselineDate: hotPhasePendingForToday ? lastHotScanAt : nil
+                    )
+                }
+            }
+
+            if !hotQueue.isEmpty || (!backfillQueue.isEmpty && isVisible) {
+                schedulePump(epoch: epoch)
+            }
+        } catch let err as UsageIndexError {
+            pendingByKey.removeValue(forKey: key)
+            reportError(err, epoch: epoch)
+        } catch {
+            pendingByKey.removeValue(forKey: key)
+            reportError(.databaseFailure, epoch: epoch)
+        }
+    }
+
+    private func markHotTodayComplete(context: RuntimeLoadContext, epoch: UInt64) {
+        guard let store else { return }
+        let now = context.now
+        let todayKey = context.statistics.dayKey(for: now)
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        try? store.transaction {
+            try store.setMeta("last_hot_scan_day", value: todayKey)
+            try store.setMeta("last_hot_scan_at_ms", value: String(nowMs))
+        }
+        lastHotScanAt = now
+        hotPhasePendingForToday = false
+        publishViews(epoch: epoch, forceTodayPending: false)
+    }
+
+    private func publishViews(epoch: UInt64, forceTodayPending: Bool, baselineDate: Date? = nil) {
+        guard self.epoch == epoch, let builder, let context else { return }
+        do {
+            let publishNow = Date()
+            let liveContext = RuntimeLoadContext(
+                now: publishNow,
+                homeDirectory: context.homeDirectory,
+                cacheDirectory: context.cacheDirectory,
+                statistics: StatisticsContext(preference: context.statistics.preference, now: publishNow)
+            )
+            let leadResult = try builder.buildLeadership(
+                context: liveContext, isTodayPending: forceTodayPending, baselineDate: baselineDate
+            )
+            let converged = hotQueue.isEmpty && backfillQueue.isEmpty && convergedState
+            for scope in RuntimeScope.allCases {
+                let built = try builder.buildLocalUsage(
+                    scope: scope, context: liveContext,
+                    projectPathByKey: projectPathByKey,
+                    isTodayPending: forceTodayPending,
+                    baselineDate: baselineDate
+                )
+                let pub = WarehouseViewPublication(
+                    scope: scope,
+                    local: built.local,
+                    leadership: scope == .codex ? leadResult.snapshot : nil,
+                    coverage: built.coverage,
+                    leadershipMissingSources: leadResult.missingSources,
+                    observedAt: built.local?.lastUpdatedAt ?? liveContext.now,
+                    isTodayPending: forceTodayPending,
+                    isFullyConverged: converged
+                )
+                onUpdate?(pub)
+            }
+        } catch let err as UsageIndexError {
+            reportError(err, epoch: epoch)
+        } catch {
+            reportError(.databaseFailure, epoch: epoch)
+        }
+    }
+
+    private func rescheduleTimer(epoch: UInt64) {
+        timer?.cancel()
+        let interval = isVisible ? foregroundPollSeconds : backgroundPollSeconds
+        let t = DispatchSource.makeTimerSource(queue: writer)
+        t.schedule(deadline: .now() + interval, repeating: interval, leeway: .seconds(5))
+        t.setEventHandler { [weak self] in
+            guard let self, self.epoch == epoch else { return }
+            self.trigger(.periodicTick)
+        }
+        t.resume()
+        timer = t
+    }
+
+    private func reportError(_ error: UsageIndexError, epoch: UInt64) {
+        guard self.epoch == epoch else { return }
+        guard ![.cancelled, .sourceChanged, .sourceMissing, .sourceUnreadable, .sourceFormatUnsupported].contains(error) else {
+            return
+        }
+        onFailure?(error)
+    }
+
+    private func teardownLocked() {
+        timer?.cancel(); timer = nil
+        pumpScheduled = false
+        hotQueue.removeAll()
+        backfillQueue.removeAll()
+        pendingByKey.removeAll()
+        locatorByKey.removeAll()
+        lastHotScanAt = nil
+        convergedState = false
+        worker?.stopHelpers()
+        worker = nil
+        builder = nil
+        store = nil
+    }
+}

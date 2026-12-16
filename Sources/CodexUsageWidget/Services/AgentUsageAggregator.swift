@@ -55,7 +55,9 @@ struct AgentUsageAggregator {
             inferencePerformance: nil,
             projectBoard: projectBoard,
             toolUsages: toolUsages,
-            skillUsages: skillUsages
+            skillUsages: skillUsages,
+            isTodayPending: locals.contains(where: \.isTodayPending),
+            historyMissingSources: locals.reduce(0) { $0 + $1.historyMissingSources }
         )
     }
 
