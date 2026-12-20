@@ -133,7 +133,7 @@ After installation, codexU checks GitHub Releases for new versions at most once 
 
 ### Windows
 
-Download a Windows x86_64 installer from the [v1.5.0 Release](https://github.com/shanggqm/codexU/releases/tag/v1.5.0):
+Download a Windows x86_64 installer from the [v1.6.0 Release](https://github.com/shanggqm/codexU/releases/tag/v1.6.0):
 
 - MSI: `codexU-<version>-windows-x86_64.msi`
 - NSIS: `codexU-<version>-windows-x86_64-setup.exe`
@@ -202,10 +202,10 @@ make release-all
 Release artifacts are written to `dist/`, for example:
 
 ```text
-dist/codexU-1.5.0-mac-arm64.dmg
-dist/codexU-1.5.0-mac-arm64.dmg.sha256
-dist/codexU-1.5.0-mac-x86_64.dmg
-dist/codexU-1.5.0-mac-x86_64.dmg.sha256
+dist/codexU-1.6.0-mac-arm64.dmg
+dist/codexU-1.6.0-mac-arm64.dmg.sha256
+dist/codexU-1.6.0-mac-x86_64.dmg
+dist/codexU-1.6.0-mac-x86_64.dmg.sha256
 ```
 
 For Developer ID signing and notarization, see [DISTRIBUTION.md](DISTRIBUTION.md).

@@ -133,7 +133,7 @@ codexU 需要读取本机 `~/.codex/` 下的 Codex 数据；如果启用 Claude 
 
 ### Windows
 
-从 [v1.5.0 Release](https://github.com/shanggqm/codexU/releases/tag/v1.5.0) 下载 Windows x86_64 安装包：
+从 [v1.6.0 Release](https://github.com/shanggqm/codexU/releases/tag/v1.6.0) 下载 Windows x86_64 安装包：
 
 - MSI：`codexU-<version>-windows-x86_64.msi`
 - NSIS：`codexU-<version>-windows-x86_64-setup.exe`
@@ -202,10 +202,10 @@ make release-all
 产物会写入 `dist/`，例如：
 
 ```text
-dist/codexU-1.5.0-mac-arm64.dmg
-dist/codexU-1.5.0-mac-arm64.dmg.sha256
-dist/codexU-1.5.0-mac-x86_64.dmg
-dist/codexU-1.5.0-mac-x86_64.dmg.sha256
+dist/codexU-1.6.0-mac-arm64.dmg
+dist/codexU-1.6.0-mac-arm64.dmg.sha256
+dist/codexU-1.6.0-mac-x86_64.dmg
+dist/codexU-1.6.0-mac-x86_64.dmg.sha256
 ```
 
 Developer ID 签名和 Apple notarization 流程见 [DISTRIBUTION.md](DISTRIBUTION.md)。
