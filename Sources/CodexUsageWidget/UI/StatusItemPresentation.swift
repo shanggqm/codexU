@@ -1,7 +1,7 @@
 import Cocoa
 
 struct StatusItemSourceSnapshot: Equatable {
-    let runtime: RuntimeScope
+    let viewScope: RuntimeViewScope
     let status: RuntimeMenuStatus
     let fiveHourRemainingPercent: Double?
     let fiveHourResetsAt: Date?
@@ -10,9 +10,14 @@ struct StatusItemSourceSnapshot: Equatable {
     let monthlyRemainingPercent: Double?
     let monthlyResetsAt: Date?
     let todayTokens: Int64?
+    let secondaryQuotaSummary: String?
+
+    var runtime: RuntimeScope? {
+        viewScope.concreteScope
+    }
 
     init(summary: RuntimeMenuSummary) {
-        runtime = summary.scope
+        viewScope = RuntimeViewScope(summary.scope)
         status = summary.status
         fiveHourRemainingPercent = summary.fiveHourRemainingPercent
         fiveHourResetsAt = summary.fiveHourResetsAt
@@ -21,11 +26,12 @@ struct StatusItemSourceSnapshot: Equatable {
         monthlyRemainingPercent = summary.monthlyRemainingPercent
         monthlyResetsAt = summary.monthlyResetsAt
         todayTokens = summary.todayTokens
+        secondaryQuotaSummary = summary.secondaryQuotaSummary
     }
 
     static func unavailable(runtime: RuntimeScope) -> StatusItemSourceSnapshot {
         StatusItemSourceSnapshot(
-            runtime: runtime,
+            viewScope: RuntimeViewScope(runtime),
             status: .unavailable,
             fiveHourRemainingPercent: nil,
             fiveHourResetsAt: nil,
@@ -33,8 +39,62 @@ struct StatusItemSourceSnapshot: Equatable {
             sevenDayResetsAt: nil,
             monthlyRemainingPercent: nil,
             monthlyResetsAt: nil,
-            todayTokens: nil
+            todayTokens: nil,
+            secondaryQuotaSummary: nil
         )
+    }
+
+    static func aggregate(
+        summary: AggregateQuotaSummary,
+        todayTokens: Int64?,
+        language: WidgetLanguage
+    ) -> StatusItemSourceSnapshot {
+        let perRuntimeNotes = summary.rows.map { row -> String in
+            if let pct = row.lowestRemainingPercent {
+                return "\(row.scope.displayName) \(formatQuotaCompactPercent(pct))"
+            }
+            if row.isAuthoritativelyUnlimited {
+                return "\(row.scope.displayName) ∞"
+            }
+            return "\(row.scope.displayName) \(language.text("不可用", "N/A"))"
+        }.joined(separator: " · ")
+
+        return StatusItemSourceSnapshot(
+            viewScope: .all,
+            status: summary.aggregateStatus,
+            fiveHourRemainingPercent: summary.lowestFiveHour?.remainingPercent,
+            fiveHourResetsAt: summary.lowestFiveHour?.resetsAt,
+            sevenDayRemainingPercent: summary.lowestSevenDay?.remainingPercent,
+            sevenDayResetsAt: summary.lowestSevenDay?.resetsAt,
+            monthlyRemainingPercent: summary.lowestMonthly?.remainingPercent,
+            monthlyResetsAt: summary.lowestMonthly?.resetsAt,
+            todayTokens: todayTokens,
+            secondaryQuotaSummary: perRuntimeNotes.isEmpty ? nil : perRuntimeNotes
+        )
+    }
+
+    init(
+        viewScope: RuntimeViewScope,
+        status: RuntimeMenuStatus = .available,
+        fiveHourRemainingPercent: Double?,
+        fiveHourResetsAt: Date?,
+        sevenDayRemainingPercent: Double?,
+        sevenDayResetsAt: Date?,
+        monthlyRemainingPercent: Double? = nil,
+        monthlyResetsAt: Date? = nil,
+        todayTokens: Int64?,
+        secondaryQuotaSummary: String? = nil
+    ) {
+        self.viewScope = viewScope
+        self.status = status
+        self.fiveHourRemainingPercent = fiveHourRemainingPercent
+        self.fiveHourResetsAt = fiveHourResetsAt
+        self.sevenDayRemainingPercent = sevenDayRemainingPercent
+        self.sevenDayResetsAt = sevenDayResetsAt
+        self.monthlyRemainingPercent = monthlyRemainingPercent
+        self.monthlyResetsAt = monthlyResetsAt
+        self.todayTokens = todayTokens
+        self.secondaryQuotaSummary = secondaryQuotaSummary
     }
 
     init(
@@ -46,17 +106,21 @@ struct StatusItemSourceSnapshot: Equatable {
         sevenDayResetsAt: Date?,
         monthlyRemainingPercent: Double? = nil,
         monthlyResetsAt: Date? = nil,
-        todayTokens: Int64?
+        todayTokens: Int64?,
+        secondaryQuotaSummary: String? = nil
     ) {
-        self.runtime = runtime
-        self.status = status
-        self.fiveHourRemainingPercent = fiveHourRemainingPercent
-        self.fiveHourResetsAt = fiveHourResetsAt
-        self.sevenDayRemainingPercent = sevenDayRemainingPercent
-        self.sevenDayResetsAt = sevenDayResetsAt
-        self.monthlyRemainingPercent = monthlyRemainingPercent
-        self.monthlyResetsAt = monthlyResetsAt
-        self.todayTokens = todayTokens
+        self.init(
+            viewScope: RuntimeViewScope(runtime),
+            status: status,
+            fiveHourRemainingPercent: fiveHourRemainingPercent,
+            fiveHourResetsAt: fiveHourResetsAt,
+            sevenDayRemainingPercent: sevenDayRemainingPercent,
+            sevenDayResetsAt: sevenDayResetsAt,
+            monthlyRemainingPercent: monthlyRemainingPercent,
+            monthlyResetsAt: monthlyResetsAt,
+            todayTokens: todayTokens,
+            secondaryQuotaSummary: secondaryQuotaSummary
+        )
     }
 }
 
@@ -78,13 +142,17 @@ struct StatusItemPresentation: Equatable {
     let mode: StatusItemDisplayMode
     let quotaMode: QuotaDisplayMode
     let showsResetCountdown: Bool
-    let runtime: RuntimeScope
+    let viewScope: RuntimeViewScope
     let imageSize: NSSize
     let itemLength: CGFloat
     let showsNoActiveQuota: Bool
     let metrics: [StatusItemMetricPresentation]
     let tooltip: String
     let accessibilityValue: String
+
+    var runtime: RuntimeScope? {
+        viewScope.concreteScope
+    }
 
     var quotaMetrics: [StatusItemMetricPresentation] {
         metrics.filter(\.isQuota)
@@ -233,7 +301,7 @@ struct StatusItemPresentationBuilder {
             mode: preferences.displayMode,
             quotaMode: preferences.quotaMode,
             showsResetCountdown: preferences.showsResetCountdown,
-            runtime: source.runtime,
+            viewScope: source.viewScope,
             imageSize: NSSize(width: imageWidth, height: StatusItemLayoutMetrics.imageHeight),
             itemLength: imageWidth + StatusItemLayoutMetrics.itemOuterPadding,
             showsNoActiveQuota: showsNoActiveQuota,
@@ -430,7 +498,10 @@ struct StatusItemPresentationBuilder {
                 return language.text("今日 token \(value)", "today tokens \(value)")
             }
         }
-        return ([source.runtime.displayName] + values).joined(separator: " · ")
+        if let secondary = source.secondaryQuotaSummary, !secondary.isEmpty {
+            values.append(secondary)
+        }
+        return ([source.viewScope.localizedDisplayName(language)] + values).joined(separator: " · ")
     }
 
     private func localizedResetCountdown(_ compact: String, language: WidgetLanguage) -> String {

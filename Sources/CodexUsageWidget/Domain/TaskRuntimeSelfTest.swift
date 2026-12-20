@@ -188,10 +188,16 @@ enum TaskRuntimeSelfTest {
 
         let attention = TaskAttentionSelector.highestPriority([
             TaskAttentionItem(id: "update", kind: .update, runtimeScope: nil, threadID: nil, title: "Update", since: nil),
+            TaskAttentionItem(id: "drift", kind: .inferenceDegradation, runtimeScope: .codex, threadID: nil, comboID: "gpt-5.4::xhigh", title: "5.4 XHigh · 54", since: nil),
             TaskAttentionItem(id: "failure", kind: .failure, runtimeScope: .codex, threadID: "a", title: "Failure", since: now),
             TaskAttentionItem(id: "input", kind: .userInput, runtimeScope: .codex, threadID: "b", title: "Input", since: now.addingTimeInterval(-10))
         ])
-        expect(attention?.id == "input", "user input must outrank failure and update")
+        expect(attention?.id == "input", "user input must outrank failure, drift, and update")
+        let driftVsData = TaskAttentionSelector.highestPriority([
+            TaskAttentionItem(id: "data", kind: .dataIssue, runtimeScope: .codex, threadID: nil, title: "Codex", since: now),
+            TaskAttentionItem(id: "drift", kind: .inferenceDegradation, runtimeScope: .codex, threadID: nil, comboID: "gpt-5.4::xhigh", title: "5.4 XHigh · 54", since: nil)
+        ])
+        expect(driftVsData?.id == "drift", "high-risk inference degradation must outrank dataIssue and update")
 
         let waitingItem = TaskItem(
             id: "waiting-thread",
@@ -216,6 +222,98 @@ enum TaskRuntimeSelfTest {
             waitingBoard.attentionItems(scope: .codex).isEmpty,
             "waiting-input live state must not be exposed as a product attention item"
         )
+
+        // Verify TaskProjectBoardBuilder: 3-column distribution, case-insensitive merging, unassigned fallback, and Scheduled pinned to rightmost column first row.
+        func makeProjectTask(
+            id: String,
+            detail: String,
+            kind: TaskColumnKind,
+            source: TaskSourceKind,
+            updatedAt: Date? = nil,
+            nextRunAt: Date? = nil
+        ) -> TaskItem {
+            TaskItem(
+                id: id,
+                code: id.uppercased(),
+                title: "Task \(id)",
+                detail: detail,
+                chip: kind.rawValue,
+                updatedAt: updatedAt,
+                tokens: nil,
+                kind: kind,
+                threadID: source == .codexThread ? id : nil,
+                sourceKind: source,
+                displayState: kind == .scheduled ? .scheduled : (kind == .active ? .recentlyActive : (kind == .done ? .archived : .continueLater)),
+                stateBasis: kind == .scheduled ? .scheduleConfig : .activityWindow,
+                nextRunAt: nextRunAt
+            )
+        }
+
+        let codexBoard = TaskBoard(refreshedAt: now, columns: [
+            TaskColumn(id: .active, title: "Active", count: 3, items: [
+                makeProjectTask(id: "c1", detail: "codexU", kind: .active, source: .codexThread, updatedAt: now),
+                makeProjectTask(id: "c2", detail: "alpha", kind: .active, source: .codexThread, updatedAt: now.addingTimeInterval(-60)),
+                makeProjectTask(id: "c3", detail: "beta", kind: .active, source: .codexThread, updatedAt: now.addingTimeInterval(-120))
+            ]),
+            TaskColumn(id: .pending, title: "Pending", count: 2, items: [
+                makeProjectTask(id: "c4", detail: "gamma", kind: .pending, source: .codexThread, updatedAt: now.addingTimeInterval(-180)),
+                makeProjectTask(id: "c5", detail: "", kind: .pending, source: .codexThread, updatedAt: now.addingTimeInterval(-240))
+            ]),
+            TaskColumn(id: .scheduled, title: "Scheduled", count: 1, items: [
+                makeProjectTask(id: "a1", detail: "每日 09:00", kind: .scheduled, source: .codexAutomation, nextRunAt: now.addingTimeInterval(3600))
+            ]),
+            TaskColumn(id: .done, title: "Done", count: 0, items: [])
+        ])
+        let agyBoard = TaskBoard(refreshedAt: now, columns: [
+            TaskColumn(id: .active, title: "Active", count: 1, items: [
+                makeProjectTask(id: "g1", detail: "CodexU", kind: .active, source: .antigravityConversation, updatedAt: now.addingTimeInterval(-10))
+            ]),
+            TaskColumn(id: .pending, title: "Pending", count: 1, items: [
+                makeProjectTask(id: "g2", detail: "Antigravity", kind: .pending, source: .antigravityConversation, updatedAt: now.addingTimeInterval(-300))
+            ]),
+            TaskColumn(id: .scheduled, title: "Scheduled", count: 0, items: []),
+            TaskColumn(id: .done, title: "Done", count: 0, items: [])
+        ])
+
+        let withSched = TaskProjectBoardBuilder.build(from: [codexBoard, agyBoard])
+        expect(withSched.columns.count == 3, "project board must default to 3 columns")
+        expect(withSched.projectCount == 4, "codexU/CodexU should merge case-insensitively into 4 distinct projects")
+        expect(withSched.columns[0].first?.title == "codexU", "highest active-count project (codexU: 2 active) must be row 0 col 0")
+        expect(withSched.columns[0].first?.runtimes.count == 2, "merged codexU group should track both Codex and Antigravity runtimes")
+        expect(withSched.columns[1].first?.title == "alpha", "second project (alpha) must be row 0 col 1")
+        expect(withSched.columns[2].first?.kind == .scheduled, "scheduled group must always occupy rightmost column first row")
+        expect(withSched.columns[0].dropFirst().first?.title == "beta", "third project (beta) must wrap to col 0 row 1")
+        expect(withSched.columns[1].dropFirst().first?.title == "gamma", "fourth project (gamma) must flow to col 1 row 1")
+        expect(withSched.columns[2].dropFirst().first?.kind == .unassigned, "unassigned group must flow to col 2 row 1 right below scheduled")
+        expect(withSched.columns[2].dropFirst().first?.items.count == 2, "empty Codex workspace and Antigravity fallback must group under unassigned")
+
+        // Without scheduled tasks, projects flow strictly col 0 -> col 1 -> col 2 -> col 0.
+        let noSchedBoard = TaskBoard(refreshedAt: now, columns: [
+            TaskColumn(id: .active, title: "Active", count: 4, items: [
+                makeProjectTask(id: "p1", detail: "one", kind: .active, source: .codexThread, updatedAt: now),
+                makeProjectTask(id: "p2", detail: "two", kind: .active, source: .codexThread, updatedAt: now.addingTimeInterval(-10)),
+                makeProjectTask(id: "p3", detail: "three", kind: .active, source: .codexThread, updatedAt: now.addingTimeInterval(-20)),
+                makeProjectTask(id: "p4", detail: "four", kind: .active, source: .codexThread, updatedAt: now.addingTimeInterval(-30))
+            ])
+        ])
+        let withoutSched = TaskProjectBoardBuilder.build(from: [noSchedBoard])
+        expect(withoutSched.columns[0].map(\.title) == ["one", "four"], "without scheduled, col 0 should receive 1st and 4th projects")
+        expect(withoutSched.columns[1].map(\.title) == ["two"], "without scheduled, col 1 should receive 2nd project")
+        expect(withoutSched.columns[2].map(\.title) == ["three"], "without scheduled, col 2 should receive 3rd project")
+
+        // Single project + scheduled must still keep scheduled in rightmost column (col 2) first row!
+        let oneProjPlusSched = TaskBoard(refreshedAt: now, columns: [
+            TaskColumn(id: .active, title: "Active", count: 1, items: [
+                makeProjectTask(id: "s1", detail: "solo", kind: .active, source: .codexThread, updatedAt: now)
+            ]),
+            TaskColumn(id: .scheduled, title: "Scheduled", count: 1, items: [
+                makeProjectTask(id: "sa1", detail: "每日 09:00", kind: .scheduled, source: .codexAutomation)
+            ])
+        ])
+        let soloLayout = TaskProjectBoardBuilder.build(from: [oneProjPlusSched])
+        expect(soloLayout.columns[0].first?.title == "solo", "solo project should be in col 0")
+        expect(soloLayout.columns[1].isEmpty, "col 1 stays empty so scheduled remains in rightmost col 2")
+        expect(soloLayout.columns[2].first?.kind == .scheduled, "scheduled must remain in col 2 first row even with 1 project")
 
         if failures.isEmpty {
             print("task runtime self-test passed")

@@ -11,6 +11,7 @@ struct RestoredHomeSnapshot {
 
 enum SnapshotTrimLevel: CaseIterable {
     case full185Days
+    case full185DaysCompactInference
     case trend90DaysAndTopLists
     case homeSummaryOnly
 }
@@ -289,12 +290,16 @@ extension HomeSnapshotStore {
             return false
         }
 
-        // Deterministic 3-tier budget trim cascade: guarantees <= 256 KiB and never silently drops home summary.
+        // Deterministic 4-tier budget trim cascade: guarantees <= 256 KiB while preserving 191-day trend
+        // before trimming trend depth, and never silently drops home summary.
         for level in SnapshotTrimLevel.allCases {
             let candidate = EnvelopeV2(snapshot: snapshot, context: context, trimLevel: level)
             guard candidate.isValid,
                   let encoded = try? JSONEncoder().encode(candidate),
                   encoded.count <= Self.maximumBytes else { continue }
+            if let currentData, currentData == encoded {
+                return true
+            }
             do {
                 let fm = FileManager.default
                 try fm.createDirectory(at: context.cacheDirectory, withIntermediateDirectories: true,
@@ -441,9 +446,16 @@ extension HomeSnapshotStore {
                 allProjects = value.projectBoard?.allProjects.prefix(24).map(CompactProject.init)
                 tools = value.toolUsages.prefix(32).map(CompactTool.init)
                 skills = value.skillUsages.prefix(32).map(CompactSkill.init)
+            case .full185DaysCompactInference:
+                trend = value.usageTrend.map { CompactTrendRecord.encode(from: $0, anchorNow: context.now, statistics: context.statistics, maxDays: 191) }
+                inference = value.inferencePerformance?.trimmedForCompactSnapshot()
+                recentProjects = value.projectBoard?.recentProjects.prefix(16).map(CompactProject.init)
+                allProjects = value.projectBoard?.allProjects.prefix(24).map(CompactProject.init)
+                tools = value.toolUsages.prefix(32).map(CompactTool.init)
+                skills = value.skillUsages.prefix(32).map(CompactSkill.init)
             case .trend90DaysAndTopLists:
                 trend = value.usageTrend.map { CompactTrendRecord.encode(from: $0, anchorNow: context.now, statistics: context.statistics, maxDays: 90) }
-                inference = value.inferencePerformance
+                inference = value.inferencePerformance?.trimmedForCompactSnapshot()
                 recentProjects = value.projectBoard?.recentProjects.prefix(8).map(CompactProject.init)
                 allProjects = value.projectBoard?.allProjects.prefix(12).map(CompactProject.init)
                 tools = value.toolUsages.prefix(16).map(CompactTool.init)

@@ -175,6 +175,7 @@ extension UsageStreamParser {
             reader.processSessionLine(line,
                 sessionMetaNeedle: needle("session_meta"), turnContextNeedle: needle("turn_context"),
                 threadSettingsNeedle: needle("thread_settings_applied"), tokenCountNeedle: needle("token_count"),
+                tokenUsageRecordNeedle: needle("token_usage_record"),
                 functionCallNeedle: needle("function_call"), customToolCallNeedle: needle("custom_tool_call"),
                 inferenceBoundaryNeedles: boundaries, modelOutputNeedles: outputs,
                 fractionalFormatter: fractional, plainFormatter: plain,

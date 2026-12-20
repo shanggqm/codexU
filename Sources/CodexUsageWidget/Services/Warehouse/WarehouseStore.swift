@@ -145,19 +145,122 @@ final class WarehouseStore {
 
             try execute("PRAGMA journal_mode=WAL")
             try execute("PRAGMA synchronous=NORMAL")
-            try execute("PRAGMA foreign_keys=ON")
             try execute("PRAGMA temp_store=FILE")
             try execute("PRAGMA cache_size=\(WarehouseSchema.cacheSizeKB)")
             try execute("PRAGMA journal_size_limit=\(WarehouseSchema.journalSizeLimit)")
             try execute("PRAGMA wal_autocheckpoint=1000")
-            try execute("PRAGMA max_page_count=\(WarehouseSchema.maxPageCount)")
 
             if version == 0 {
+                try execute("PRAGMA foreign_keys=ON")
+                try execute("PRAGMA max_page_count=\(WarehouseSchema.maxPageCount)")
                 try transaction {
                     guard sqlite3_exec(database, WarehouseSchema.ddl, nil, nil, nil) == SQLITE_OK else {
                         throw databaseError()
                     }
                     try execute("PRAGMA user_version=\(WarehouseSchema.version)")
+                }
+            } else if version == 1 {
+                // Migrate v1 -> v2 before applying max_page_count so large (>60 MiB) DBs do not hit SQLITE_FULL during table swap.
+                try migrateV1ToV2()
+                try migrateV2ToV3()
+                try migrateV3ToV4()
+                _ = try? execute("PRAGMA incremental_vacuum")
+                var logFrames: Int32 = 0
+                var checkpointed: Int32 = 0
+                _ = sqlite3_wal_checkpoint_v2(database, nil, SQLITE_CHECKPOINT_TRUNCATE, &logFrames, &checkpointed)
+                try execute("PRAGMA foreign_keys=ON")
+                guard (try scalar("PRAGMA foreign_keys")) == 1 else {
+                    throw UsageIndexError.cacheInvalid
+                }
+                try execute("PRAGMA max_page_count=\(WarehouseSchema.maxPageCount)")
+            } else if version == 2 {
+                try execute("PRAGMA foreign_keys=ON")
+                try execute("PRAGMA max_page_count=\(WarehouseSchema.maxPageCount)")
+                try migrateV2ToV3()
+                try migrateV3ToV4()
+            } else if version == 3 {
+                try execute("PRAGMA foreign_keys=ON")
+                try execute("PRAGMA max_page_count=\(WarehouseSchema.maxPageCount)")
+                try migrateV3ToV4()
+            } else {
+                try execute("PRAGMA foreign_keys=ON")
+                try execute("PRAGMA max_page_count=\(WarehouseSchema.maxPageCount)")
+            }
+
+            // One-time Antigravity-only parser backfill (e.g. JSON-quoted SKILL.md Path extraction)
+            // without disturbing Codex or Claude Code cursors.
+            if (try meta("antigravity_parser_rev")) != WarehouseSchema.antigravityParserRevision {
+                try transaction {
+                    let hasAntigravityRows = (try scalar(
+                        "SELECT 1 FROM source_cursor WHERE runtime = 'antigravity' LIMIT 1"
+                    )) != nil
+                    if hasAntigravityRows {
+                        try execute("""
+                            UPDATE source_cursor
+                            SET needs_rebuild = 1, status = 'pending'
+                            WHERE runtime = 'antigravity' AND status <> 'missing_preserved'
+                            """)
+                        try execute("DELETE FROM warehouse_meta WHERE key = 'last_reconcile_day'")
+                    }
+                    try setMeta("antigravity_parser_rev", value: WarehouseSchema.antigravityParserRevision)
+                }
+            }
+
+            // One-time Claude-only parser backfill to split cache_creation (5m/1h) from cache_read
+            // and extract service_tier/speed without disturbing Codex or Antigravity cursors.
+            if (try meta("claude_parser_rev")) != WarehouseSchema.claudeParserRevision {
+                try transaction {
+                    let hasClaudeRows = (try scalar(
+                        "SELECT 1 FROM source_cursor WHERE runtime = 'claude-code' LIMIT 1"
+                    )) != nil
+                    if hasClaudeRows {
+                        try execute("""
+                            UPDATE source_cursor
+                            SET needs_rebuild = 1, status = 'pending'
+                            WHERE runtime = 'claude-code' AND status <> 'missing_preserved'
+                            """)
+                        try execute("DELETE FROM warehouse_meta WHERE key = 'last_reconcile_day'")
+                    }
+                    try setMeta("claude_parser_rev", value: WarehouseSchema.claudeParserRevision)
+                }
+            }
+
+            // One-time Codex recent-window inference backfill (token_usage_record call-end anchor)
+            // scoped to the 35-day inference retention window plus any fork parents of those sessions.
+            if (try meta("codex_inference_parser_rev")) != WarehouseSchema.codexInferenceParserRevision {
+                try transaction {
+                    let cutoffMs = Int64(Date().timeIntervalSince1970 * 1000) - 36 * 86_400_000
+                    let hasRecentCodexRows = (try scalar(
+                        """
+                        SELECT 1 FROM source_cursor
+                        WHERE runtime = 'codex'
+                          AND status <> 'missing_preserved'
+                          AND source_updated_ms >= ?
+                        LIMIT 1
+                        """,
+                        [.integer(cutoffMs)]
+                    )) != nil
+                    if hasRecentCodexRows {
+                        try execute("""
+                            UPDATE source_cursor
+                            SET needs_rebuild = 1, status = 'pending'
+                            WHERE runtime = 'codex'
+                              AND status <> 'missing_preserved'
+                              AND (
+                                  source_updated_ms >= ?
+                                  OR logical_id IN (
+                                      SELECT parent_logical_id
+                                      FROM source_cursor
+                                      WHERE runtime = 'codex'
+                                        AND status <> 'missing_preserved'
+                                        AND source_updated_ms >= ?
+                                        AND parent_logical_id IS NOT NULL
+                                  )
+                              )
+                            """, [.integer(cutoffMs), .integer(cutoffMs)])
+                        try execute("DELETE FROM warehouse_meta WHERE key = 'last_reconcile_day'")
+                    }
+                    try setMeta("codex_inference_parser_rev", value: WarehouseSchema.codexInferenceParserRevision)
                 }
             }
 
@@ -182,6 +285,203 @@ final class WarehouseStore {
         if lockFD >= 0 {
             flock(lockFD, LOCK_UN)
             close(lockFD)
+        }
+    }
+
+    private func migrateV1ToV2() throws {
+        try execute("PRAGMA foreign_keys=OFF")
+        let oldCursorSeq = try? scalar("SELECT seq FROM sqlite_sequence WHERE name='source_cursor'")
+        try transaction {
+            let sql = """
+            CREATE TABLE source_cursor_v2 (
+                source_pk INTEGER PRIMARY KEY AUTOINCREMENT,
+                runtime TEXT NOT NULL CHECK(runtime IN ('codex', 'claude-code', 'antigravity')),
+                logical_id TEXT NOT NULL,
+                parent_logical_id TEXT,
+                file_format TEXT NOT NULL CHECK(file_format IN ('jsonl', 'zst', 'unknown')),
+                stamp_json TEXT NOT NULL DEFAULT '{}',
+                logical_offset INTEGER NOT NULL DEFAULT 0 CHECK(logical_offset >= 0),
+                parser_state_json TEXT NOT NULL DEFAULT '{}',
+                source_updated_ms INTEGER NOT NULL DEFAULT 0,
+                created_at_ms INTEGER NOT NULL DEFAULT 0,
+                source_kind TEXT NOT NULL DEFAULT 'main',
+                project_key TEXT NOT NULL DEFAULT '',
+                project_name TEXT NOT NULL DEFAULT '',
+                automation_id TEXT,
+                thread_model TEXT,
+                saw_token_event INTEGER NOT NULL DEFAULT 0 CHECK(saw_token_event IN (0, 1)),
+                raw_token_event_count INTEGER NOT NULL DEFAULT 0 CHECK(raw_token_event_count >= 0),
+                raw_inference_event_count INTEGER NOT NULL DEFAULT 0 CHECK(raw_inference_event_count >= 0),
+                fork_prefix_tokens INTEGER NOT NULL DEFAULT 0 CHECK(fork_prefix_tokens >= 0),
+                fork_prefix_inferences INTEGER NOT NULL DEFAULT 0 CHECK(fork_prefix_inferences >= 0),
+                token_prefix_locked INTEGER NOT NULL DEFAULT 0 CHECK(token_prefix_locked IN (0, 1)),
+                inference_prefix_locked INTEGER NOT NULL DEFAULT 0 CHECK(inference_prefix_locked IN (0, 1)),
+                sig_epoch INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL CHECK(status IN ('pending', 'complete', 'missing_preserved', 'corrupt_backoff')),
+                needs_rebuild INTEGER NOT NULL DEFAULT 0 CHECK(needs_rebuild IN (0, 1)),
+                fail_count INTEGER NOT NULL DEFAULT 0,
+                retry_after_ms INTEGER NOT NULL DEFAULT 0,
+                last_error_code TEXT,
+                last_parsed_at_ms INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(runtime, logical_id)
+            );
+            INSERT INTO source_cursor_v2(
+                source_pk, runtime, logical_id, parent_logical_id, file_format, stamp_json,
+                logical_offset, parser_state_json, source_updated_ms, created_at_ms,
+                source_kind, project_key, project_name, automation_id, thread_model,
+                saw_token_event, raw_token_event_count, raw_inference_event_count,
+                fork_prefix_tokens, fork_prefix_inferences, token_prefix_locked, inference_prefix_locked,
+                sig_epoch, status, needs_rebuild, fail_count, retry_after_ms, last_error_code, last_parsed_at_ms
+            )
+            SELECT
+                source_pk, runtime, logical_id, parent_logical_id, file_format, stamp_json,
+                logical_offset, parser_state_json, source_updated_ms, created_at_ms,
+                source_kind, project_key, project_name, automation_id, thread_model,
+                saw_token_event, raw_token_event_count, raw_inference_event_count,
+                fork_prefix_tokens, fork_prefix_inferences, token_prefix_locked, inference_prefix_locked,
+                sig_epoch, status, needs_rebuild, fail_count, retry_after_ms, last_error_code, last_parsed_at_ms
+            FROM source_cursor;
+            DROP TABLE source_cursor;
+            ALTER TABLE source_cursor_v2 RENAME TO source_cursor;
+            CREATE INDEX idx_cursor_queue ON source_cursor(status, retry_after_ms, source_updated_ms DESC);
+            CREATE INDEX idx_cursor_parent ON source_cursor(runtime, parent_logical_id) WHERE parent_logical_id IS NOT NULL;
+
+            CREATE TABLE dws_source_usage_15m_v2 (
+                source_pk INTEGER NOT NULL REFERENCES source_cursor(source_pk) ON DELETE CASCADE,
+                runtime TEXT NOT NULL CHECK(runtime IN ('codex', 'claude-code', 'antigravity')),
+                utc_15m_bucket INTEGER NOT NULL,
+                model TEXT NOT NULL,
+                service_tier TEXT NOT NULL,
+                is_long_context INTEGER NOT NULL CHECK(is_long_context IN (0, 1)),
+                project_key TEXT NOT NULL,
+                project_name TEXT NOT NULL,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                cached_input_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                reasoning_output_tokens INTEGER NOT NULL DEFAULT 0,
+                total_tokens INTEGER NOT NULL DEFAULT 0,
+                billable_cached_tokens INTEGER NOT NULL DEFAULT 0,
+                billable_cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                event_count INTEGER NOT NULL DEFAULT 0,
+                last_active_ms INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(source_pk, utc_15m_bucket, model, service_tier, is_long_context, project_key)
+            );
+            INSERT INTO dws_source_usage_15m_v2(
+                source_pk, runtime, utc_15m_bucket, model, service_tier, is_long_context,
+                project_key, project_name, input_tokens, cached_input_tokens, cache_write_tokens,
+                output_tokens, reasoning_output_tokens, total_tokens,
+                billable_cached_tokens, billable_cache_write_tokens, event_count, last_active_ms
+            )
+            SELECT
+                source_pk, runtime, utc_15m_bucket, model, service_tier, is_long_context,
+                project_key, project_name, input_tokens, cached_input_tokens, cache_write_tokens,
+                output_tokens, reasoning_output_tokens, total_tokens,
+                billable_cached_tokens, billable_cache_write_tokens, event_count, last_active_ms
+            FROM dws_source_usage_15m;
+            DROP TABLE dws_source_usage_15m;
+            ALTER TABLE dws_source_usage_15m_v2 RENAME TO dws_source_usage_15m;
+            CREATE INDEX idx_dws_usage_runtime_bucket ON dws_source_usage_15m(runtime, utc_15m_bucket);
+
+            CREATE TABLE dws_source_tool_skill_v2 (
+                source_pk INTEGER NOT NULL REFERENCES source_cursor(source_pk) ON DELETE CASCADE,
+                runtime TEXT NOT NULL CHECK(runtime IN ('codex', 'claude-code', 'antigravity')),
+                item_kind TEXT NOT NULL CHECK(item_kind IN ('tool', 'skill')),
+                item_key TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                source_label TEXT NOT NULL,
+                skill_path TEXT,
+                call_count INTEGER NOT NULL DEFAULT 0,
+                last_seen_ms INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(source_pk, item_kind, item_key)
+            );
+            INSERT INTO dws_source_tool_skill_v2(
+                source_pk, runtime, item_kind, item_key, display_name, source_label, skill_path, call_count, last_seen_ms
+            )
+            SELECT
+                source_pk, runtime, item_kind, item_key, display_name, source_label, skill_path, call_count, last_seen_ms
+            FROM dws_source_tool_skill;
+            DROP TABLE dws_source_tool_skill;
+            ALTER TABLE dws_source_tool_skill_v2 RENAME TO dws_source_tool_skill;
+
+            CREATE TABLE dwd_leadership_interval_35d_v2 (
+                source_pk INTEGER NOT NULL REFERENCES source_cursor(source_pk) ON DELETE CASCADE,
+                interval_uid TEXT NOT NULL,
+                runtime TEXT NOT NULL CHECK(runtime IN ('codex', 'claude-code', 'antigravity')),
+                worker_id TEXT NOT NULL,
+                worker_kind TEXT NOT NULL CHECK(worker_kind IN ('main', 'subagent', 'automation')),
+                project_key TEXT NOT NULL,
+                project_name TEXT NOT NULL,
+                start_ms INTEGER NOT NULL,
+                end_ms INTEGER NOT NULL CHECK(end_ms > start_ms),
+                quality TEXT NOT NULL CHECK(quality IN ('fact', 'derived')),
+                is_autonomous INTEGER NOT NULL CHECK(is_autonomous IN (0, 1)),
+                PRIMARY KEY(source_pk, interval_uid)
+            );
+            INSERT INTO dwd_leadership_interval_35d_v2(
+                source_pk, interval_uid, runtime, worker_id, worker_kind,
+                project_key, project_name, start_ms, end_ms, quality, is_autonomous
+            )
+            SELECT
+                source_pk, interval_uid, runtime, worker_id, worker_kind,
+                project_key, project_name, start_ms, end_ms, quality, is_autonomous
+            FROM dwd_leadership_interval_35d;
+            DROP TABLE dwd_leadership_interval_35d;
+            ALTER TABLE dwd_leadership_interval_35d_v2 RENAME TO dwd_leadership_interval_35d;
+            CREATE INDEX idx_dwd_lead_end ON dwd_leadership_interval_35d(end_ms);
+            """
+            guard sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK else {
+                throw databaseError()
+            }
+            if let oldCursorSeq, oldCursorSeq > 0 {
+                try execute("DELETE FROM sqlite_sequence WHERE name='source_cursor'")
+                try execute("INSERT INTO sqlite_sequence(name, seq) VALUES ('source_cursor', ?)", [.integer(oldCursorSeq)])
+            }
+            let fkViolations = try rows("PRAGMA foreign_key_check", limit: 10)
+            guard fkViolations.isEmpty else {
+                throw UsageIndexError.cacheInvalid
+            }
+            // Keep existing Codex/Claude long-context thresholds aligned without forcing a cold rebuild.
+            try setMeta("pricing_threshold_hash", value: ModelPricingCatalog.shared.thresholdSignature)
+            try execute("PRAGMA user_version=2")
+        }
+    }
+
+    /// Lossless in-place schema migration v2 -> v3: adds `billable_cache_write_1h_tokens`
+    /// to `dws_source_usage_15m` for exact 5m vs 1h prompt-cache write pricing.
+    private func migrateV2ToV3() throws {
+        try transaction {
+            let columns = try rows("PRAGMA table_info(dws_source_usage_15m)", limit: 64)
+                .compactMap { $0.count > 1 ? $0[1].text : nil }
+            if !columns.contains("billable_cache_write_1h_tokens") {
+                try execute("""
+                    ALTER TABLE dws_source_usage_15m
+                    ADD COLUMN billable_cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0
+                    """)
+            }
+            try execute("PRAGMA user_version=3")
+        }
+    }
+
+    /// Idempotent v3 -> v4 migration: adds `input_tokens` and `cached_input_tokens`
+    /// to `dwd_inference_sample_35d` for context-load & prompt-cache latency diagnostics.
+    private func migrateV3ToV4() throws {
+        try transaction {
+            let columns = try rows("PRAGMA table_info(dwd_inference_sample_35d)", limit: 64)
+                .compactMap { $0.count > 1 ? $0[1].text : nil }
+            if !columns.contains("input_tokens") {
+                try execute("""
+                    ALTER TABLE dwd_inference_sample_35d
+                    ADD COLUMN input_tokens INTEGER NOT NULL DEFAULT 0
+                    """)
+            }
+            if !columns.contains("cached_input_tokens") {
+                try execute("""
+                    ALTER TABLE dwd_inference_sample_35d
+                    ADD COLUMN cached_input_tokens INTEGER NOT NULL DEFAULT 0
+                    """)
+            }
+            try execute("PRAGMA user_version=\(WarehouseSchema.version)")
         }
     }
 
@@ -390,6 +690,7 @@ final class WarehouseStore {
                 || existing.projectKey != meta.projectKey
                 || existing.sourceKind != meta.sourceKind
                 || existing.automationID != meta.automationID
+                || (meta.parentLogicalID != nil && existing.parentLogicalID != meta.parentLogicalID)
             let nextNeedsRebuild = existing.needsRebuild || metaChanged
             let nextStatus: String = (metaChanged || existing.status == "missing_preserved" || meta.updatedAtMs != existing.sourceUpdatedMs)
                 ? "pending"
@@ -398,11 +699,13 @@ final class WarehouseStore {
             try execute("""
                 UPDATE source_cursor
                 SET source_updated_ms = ?, created_at_ms = CASE WHEN created_at_ms = 0 THEN ? ELSE created_at_ms END,
+                    parent_logical_id = COALESCE(?, parent_logical_id),
                     source_kind = ?, project_key = ?, project_name = ?, automation_id = ?, thread_model = ?,
                     needs_rebuild = ?, status = ?, retry_after_ms = ?
                 WHERE source_pk = ?
                 """, [
                     .integer(meta.updatedAtMs), .integer(meta.createdAtMs),
+                    meta.parentLogicalID.map(WarehouseSQLValue.text) ?? .null,
                     .text(meta.sourceKind), .text(meta.projectKey), .text(meta.projectName),
                     meta.automationID.map(WarehouseSQLValue.text) ?? .null,
                     meta.threadModel.map(WarehouseSQLValue.text) ?? .null,
@@ -414,12 +717,13 @@ final class WarehouseStore {
 
         try execute("""
             INSERT INTO source_cursor(
-                runtime, logical_id, file_format, stamp_json, logical_offset, parser_state_json,
+                runtime, logical_id, parent_logical_id, file_format, stamp_json, logical_offset, parser_state_json,
                 source_updated_ms, created_at_ms, source_kind, project_key, project_name,
                 automation_id, thread_model, status
-            ) VALUES (?, ?, 'unknown', '{}', 0, '{}', ?, ?, ?, ?, ?, ?, ?, 'pending')
+            ) VALUES (?, ?, ?, 'unknown', '{}', 0, '{}', ?, ?, ?, ?, ?, ?, ?, 'pending')
             """, [
                 .text(meta.runtime), .text(meta.logicalID),
+                meta.parentLogicalID.map(WarehouseSQLValue.text) ?? .null,
                 .integer(meta.updatedAtMs), .integer(meta.createdAtMs),
                 .text(meta.sourceKind), .text(meta.projectKey), .text(meta.projectName),
                 meta.automationID.map(WarehouseSQLValue.text) ?? .null,

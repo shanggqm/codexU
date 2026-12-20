@@ -39,6 +39,13 @@ enum UsageLargeJSONSelfTest {
             var counter=UsageLargeJSONProjection()
             counter.feed(Data(#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":20,"cache_write_input_tokens":15,"output_tokens":30,"reasoning_output_tokens":10,"total_tokens":130}}}}"#.utf8))
             guard let counterData=counter.finish(),String(decoding:counterData,as:UTF8.self).contains("cache_write_input_tokens") else { throw UsageIndexError.databaseFailure }
+            var usageRecord=UsageLargeJSONProjection()
+            usageRecord.feed(Data(#"{"timestamp":"2026-12-20T12:10:53.123Z","type":"token_usage_record","payload":{"model":"gpt-6.3-astra","usage":{"input_tokens":100,"cached_input_tokens":80,"cache_write_input_tokens":0,"output_tokens":40,"reasoning_output_tokens":12,"total_tokens":140},"thread_token_usage":{"input_tokens":100,"cached_input_tokens":80,"cache_write_input_tokens":0,"output_tokens":40,"reasoning_output_tokens":12,"total_tokens":140}}}"#.utf8))
+            guard let usageRecordData=usageRecord.finish(),
+                  let usageRecordText=String(data:usageRecordData,encoding:.utf8),
+                  usageRecordText.contains("token_usage_record"),
+                  usageRecordText.contains("reasoning_output_tokens"),
+                  usageRecordText.contains("thread_token_usage") else { throw UsageIndexError.databaseFailure }
             var privateKey=UsageLargeJSONProjection()
             privateKey.feed(Data(#"{"type":"compacted","SECRET_BODY_USED_AS_UNKNOWN_KEY"#.utf8))
             let saved=try JSONSerialization.jsonObject(with:JSONEncoder().encode(privateKey)) as! [String:Any]

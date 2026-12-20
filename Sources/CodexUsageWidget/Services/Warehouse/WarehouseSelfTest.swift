@@ -501,6 +501,12 @@ enum WarehouseSelfTest {
         // msg-1 = 1000+200+100+300 = 1600; msg-2 = 500+100 = 600; total = 2200 (msg-1 deduped!)
         let claude1 = try builder.buildLocalUsage(scope: .claudeCode, context: ctx, projectPathByKey: det1.projectPathByKey, isTodayPending: false).local
         expect(claude1?.todayTokens == 2200, "Claude cross-file dedup expected 2200 tokens, got \(String(describing: claude1?.todayTokens))")
+        expect(claude1?.detailedUsage?.today.tokens.cachedInputTokens == 200
+               && claude1?.detailedUsage?.today.tokens.cacheWriteInputTokens == 100,
+               "Claude cache_creation must map to cacheWriteInputTokens rather than cachedInputTokens")
+        expect(abs((claude1?.detailedUsage?.today.estimatedCostUSD ?? 0) - 0.010935) < 1e-9
+               && claude1?.detailedUsage?.today.usesReferencePricing == false,
+               "Claude Sonnet 4.6 official cost with 5m cache write should equal 0.010935 (got \(claude1?.detailedUsage?.today.estimatedCostUSD ?? -1))")
         expect(claude1?.usageTrend?.modelTrends == nil, "Claude UsageTrend must keep modelTrends == nil")
 
         // Single-source rebuild of the winner (`a-main.jsonl`) MUST NOT self-collide and zero out msg-1!
@@ -535,6 +541,29 @@ enum WarehouseSelfTest {
         let fbBuilder = WarehouseViewBuilder(store: fbStore)
         let fbLocal = try fbBuilder.buildLocalUsage(scope: .claudeCode, context: fbCtx, projectPathByKey: [:], isTodayPending: false).local
         expect(fbLocal?.lifetimeTokens == 200_000, "Claude native stats-cache fallback must preserve lifetimeTokens=200000")
+
+        // Claude 5m/1h cache writes + Fast mode + Haiku 5.5 >100K long context through Warehouse v3
+        let richHome = root.appendingPathComponent("claude-rich-home", isDirectory: true)
+        let richProj = richHome.appendingPathComponent(".claude/projects/rich-proj", isDirectory: true)
+        try FileManager.default.createDirectory(at: richProj, withIntermediateDirectories: true)
+        let richFile = richProj.appendingPathComponent("session.jsonl")
+        let richLines = [
+            #"{"timestamp":"\#(tsISO)","cwd":"/tmp/rich","message":{"id":"r1","model":"claude-opus-5-5","usage":{"input_tokens":10000,"cache_read_input_tokens":40000,"cache_creation_input_tokens":30000,"cache_creation":{"ephemeral_5m_input_tokens":10000,"ephemeral_1h_input_tokens":20000},"output_tokens":10000,"service_tier":"standard","speed":"fast"}}}"#,
+            #"{"timestamp":"\#(tsISO)","cwd":"/tmp/rich","message":{"id":"r2","model":"claude-haiku-5-5","usage":{"input_tokens":60000,"cache_read_input_tokens":40000,"cache_creation_input_tokens":20000,"cache_creation":{"ephemeral_5m_input_tokens":10000,"ephemeral_1h_input_tokens":10000},"output_tokens":10000,"service_tier":"standard","speed":"standard"}}}"#
+        ].joined(separator: "\n") + "\n"
+        try richLines.write(to: richFile, atomically: true, encoding: .utf8)
+        let richCtx = makeContext(home: richHome, cache: root.appendingPathComponent("claude-rich-cache"), now: now)
+        let richSync = try WarehouseScheduler.runBoundedSync(context: richCtx, deadlineSeconds: 8, mode: .dailyReconcile)
+        let richToday = richSync.claude?.detailedUsage?.today
+        expect(richToday?.tokens.cachedInputTokens == 80_000
+               && richToday?.tokens.cacheWriteInputTokens == 50_000
+               && richToday?.tokens.cacheWrite1hInputTokens == 30_000,
+               "Warehouse v3 must preserve Claude cached=80k, write=50k, write1h=30k")
+        expect(abs((richToday?.estimatedCostUSD ?? 0) - 0.98925) < 1e-9
+               && richToday?.usesReferencePricing == false,
+               "Warehouse v3 Claude Opus 5.5 fast + 1h write + Haiku 5.5 >100k should equal 0.98925 (got \(richToday?.estimatedCostUSD ?? -1))")
+        expect(abs((richSync.aggregate?.detailedUsage?.today.estimatedCostUSD ?? 0) - 0.98925) < 1e-9,
+               "Warehouse aggregate view must match single-runtime Claude 1h cache write cost")
     }
 
     // MARK: - 6. Pricing Long-Context Parity & Timezone Switch 0-Reparse

@@ -1,0 +1,80 @@
+{
+  "accent": {
+    "primary": "#2B418E",
+    "primaryStrong": "#1D2E6B",
+    "primaryLight": "#627BC4",
+    "secondary": "#A07827",
+    "secondaryStrong": "#7A5A1A",
+    "highlight": "#5A87CC"
+  },
+  "quota": {
+    "primary": {
+      "start": "#627BC4",
+      "end": "#2B418E",
+      "track": "#2B418E1A",
+      "label": "#2B418E"
+    },
+    "secondary": {
+      "start": "#CFA953",
+      "end": "#A07827",
+      "track": "#A078271A",
+      "label": "#8C671E"
+    }
+  },
+  "data": {
+    "series": [
+      "#2B418E",
+      "#A07827",
+      "#5A87CC"
+    ],
+    "modelSeries": [
+      "#2B418E",
+      "#A07827",
+      "#5480BF",
+      "#3A7E78",
+      "#7A56A0",
+      "#B0604A",
+      "#4D82A8",
+      "#8C6B4E",
+      "#5D8A62"
+    ],
+    "tokenInput": "#405BA8",
+    "tokenCached": "#A07827",
+    "tokenOutput": "#5480BF",
+    "heatmap": [
+      "#0000001A",
+      "#2B418E47",
+      "#2B418E75",
+      "#2B418EB3",
+      "#2B418EF5"
+    ],
+    "zero": "#98989D59",
+    "valueProgress": [
+      "#7D94D4",
+      "#4B64B0",
+      "#2B418E"
+    ],
+    "milestones": [
+      "#2B418E",
+      "#A07827",
+      "#5A87CC"
+    ]
+  },
+  "selection": {
+    "foreground": "#2B418E",
+    "fill": "#2B418E1F",
+    "stroke": "#2B418E57",
+    "focusRing": "#2B418EA6"
+  },
+  "surfaceTint": {
+    "color": "#2B418E",
+    "maximumOpacity": 0.06
+  },
+  "ornament": {
+    "ink": "#2B418E",
+    "inkSoft": "#627BC4",
+    "secondaryInk": "#A07827",
+    "highlight": "#F0F3FA",
+    "metal": "#E3BD62"
+  }
+}

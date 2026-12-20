@@ -84,14 +84,26 @@ struct TokenBreakdown: Equatable, Codable {
     var inputTokens: Int64
     var cachedInputTokens: Int64
     var cacheWriteInputTokens: Int64
+    var cacheWrite1hInputTokens: Int64
     var outputTokens: Int64
     var reasoningOutputTokens: Int64
     var totalTokens: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case inputTokens
+        case cachedInputTokens
+        case cacheWriteInputTokens
+        case cacheWrite1hInputTokens
+        case outputTokens
+        case reasoningOutputTokens
+        case totalTokens
+    }
 
     init(
         inputTokens: Int64,
         cachedInputTokens: Int64,
         cacheWriteInputTokens: Int64 = 0,
+        cacheWrite1hInputTokens: Int64 = 0,
         outputTokens: Int64,
         reasoningOutputTokens: Int64,
         totalTokens: Int64
@@ -99,9 +111,21 @@ struct TokenBreakdown: Equatable, Codable {
         self.inputTokens = inputTokens
         self.cachedInputTokens = cachedInputTokens
         self.cacheWriteInputTokens = cacheWriteInputTokens
+        self.cacheWrite1hInputTokens = cacheWrite1hInputTokens
         self.outputTokens = outputTokens
         self.reasoningOutputTokens = reasoningOutputTokens
         self.totalTokens = totalTokens
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.inputTokens = try container.decode(Int64.self, forKey: .inputTokens)
+        self.cachedInputTokens = try container.decode(Int64.self, forKey: .cachedInputTokens)
+        self.cacheWriteInputTokens = try container.decodeIfPresent(Int64.self, forKey: .cacheWriteInputTokens) ?? 0
+        self.cacheWrite1hInputTokens = try container.decodeIfPresent(Int64.self, forKey: .cacheWrite1hInputTokens) ?? 0
+        self.outputTokens = try container.decode(Int64.self, forKey: .outputTokens)
+        self.reasoningOutputTokens = try container.decode(Int64.self, forKey: .reasoningOutputTokens)
+        self.totalTokens = try container.decode(Int64.self, forKey: .totalTokens)
     }
 
     static let zero = TokenBreakdown(
@@ -124,6 +148,10 @@ struct TokenBreakdown: Equatable, Codable {
         min(max(cacheWriteInputTokens, 0), uncachedInputTokens)
     }
 
+    var billableCacheWrite1hInputTokens: Int64 {
+        min(max(cacheWrite1hInputTokens, 0), billableCacheWriteInputTokens)
+    }
+
     var ordinaryUncachedInputTokens: Int64 {
         max(0, uncachedInputTokens - billableCacheWriteInputTokens)
     }
@@ -136,10 +164,17 @@ struct TokenBreakdown: Equatable, Codable {
         max(uncachedInputTokens + billableCachedInputTokens + max(outputTokens, 0), 0)
     }
 
+    var cacheHitRate: Double? {
+        let totalInput = uncachedInputTokens + billableCachedInputTokens
+        guard totalInput > 0 else { return nil }
+        return Double(billableCachedInputTokens) / Double(totalInput)
+    }
+
     var isZero: Bool {
         inputTokens == 0
             && cachedInputTokens == 0
             && cacheWriteInputTokens == 0
+            && cacheWrite1hInputTokens == 0
             && outputTokens == 0
             && reasoningOutputTokens == 0
             && totalTokens == 0
@@ -149,6 +184,7 @@ struct TokenBreakdown: Equatable, Codable {
         inputTokens += other.inputTokens
         cachedInputTokens += other.cachedInputTokens
         cacheWriteInputTokens += other.cacheWriteInputTokens
+        cacheWrite1hInputTokens += other.cacheWrite1hInputTokens
         outputTokens += other.outputTokens
         reasoningOutputTokens += other.reasoningOutputTokens
         totalTokens += other.totalTokens
@@ -159,6 +195,7 @@ struct TokenBreakdown: Equatable, Codable {
             inputTokens: inputTokens - previous.inputTokens,
             cachedInputTokens: cachedInputTokens - previous.cachedInputTokens,
             cacheWriteInputTokens: cacheWriteInputTokens - previous.cacheWriteInputTokens,
+            cacheWrite1hInputTokens: cacheWrite1hInputTokens - previous.cacheWrite1hInputTokens,
             outputTokens: outputTokens - previous.outputTokens,
             reasoningOutputTokens: reasoningOutputTokens - previous.reasoningOutputTokens,
             totalTokens: totalTokens - previous.totalTokens
@@ -398,6 +435,39 @@ struct UsageSnapshot: Equatable {
     let local: LocalUsage?
     let taskBoard: TaskBoard?
     let messages: [String]
+    let quotaGroups: [QuotaGroupSnapshot]?
+
+    init(
+        refreshedAt: Date,
+        account: AccountInfo?,
+        limitId: String?,
+        limitName: String?,
+        quotaReadSucceeded: Bool,
+        fiveHourQuota: RateWindow?,
+        sevenDayQuota: RateWindow?,
+        monthlyQuota: RateWindow?,
+        credits: CreditsInfo?,
+        cloudLifetimeTokens: Int64?,
+        local: LocalUsage?,
+        taskBoard: TaskBoard?,
+        messages: [String],
+        quotaGroups: [QuotaGroupSnapshot]? = nil
+    ) {
+        self.refreshedAt = refreshedAt
+        self.account = account
+        self.limitId = limitId
+        self.limitName = limitName
+        self.quotaReadSucceeded = quotaReadSucceeded
+        self.fiveHourQuota = fiveHourQuota
+        self.sevenDayQuota = sevenDayQuota
+        self.monthlyQuota = monthlyQuota
+        self.credits = credits
+        self.cloudLifetimeTokens = cloudLifetimeTokens
+        self.local = local
+        self.taskBoard = taskBoard
+        self.messages = messages
+        self.quotaGroups = quotaGroups
+    }
 
     static let empty = UsageSnapshot(
         refreshedAt: Date(),
@@ -412,7 +482,8 @@ struct UsageSnapshot: Equatable {
         cloudLifetimeTokens: nil,
         local: nil,
         taskBoard: nil,
-        messages: ["正在读取 codexU 数据"]
+        messages: ["正在读取 codexU 数据"],
+        quotaGroups: nil
     )
 
     func replacingTaskBoard(_ taskBoard: TaskBoard?) -> UsageSnapshot {
@@ -429,7 +500,8 @@ struct UsageSnapshot: Equatable {
             cloudLifetimeTokens: cloudLifetimeTokens,
             local: local,
             taskBoard: taskBoard,
-            messages: messages
+            messages: messages,
+            quotaGroups: quotaGroups
         )
     }
 
@@ -438,7 +510,8 @@ struct UsageSnapshot: Equatable {
         sevenDayQuota: RateWindow?,
         monthlyQuota: RateWindow?,
         credits: CreditsInfo?,
-        quotaReadSucceeded: Bool
+        quotaReadSucceeded: Bool,
+        quotaGroups: [QuotaGroupSnapshot]? = nil
     ) -> UsageSnapshot {
         UsageSnapshot(
             refreshedAt: refreshedAt,
@@ -453,7 +526,8 @@ struct UsageSnapshot: Equatable {
             cloudLifetimeTokens: cloudLifetimeTokens,
             local: local,
             taskBoard: taskBoard,
-            messages: messages
+            messages: messages,
+            quotaGroups: quotaGroups ?? self.quotaGroups
         )
     }
 }
@@ -688,11 +762,17 @@ enum VisualEnergyMode: Equatable {
     case normal
 }
 
+enum TokenCardPeriod {
+    case today
+    case sevenDay
+    case lifetime
+}
+
 final class UsageStore: ObservableObject {
     @Published var snapshot: UsageSnapshot = .empty
     @Published var multiRuntimeSnapshot: MultiRuntimeUsageSnapshot = .empty
     @Published var runtimeSnapshots: [RuntimeUsageSnapshot] = []
-    @Published var selectedRuntimeScope: RuntimeScope = .codex
+    @Published var selectedViewScope: RuntimeViewScope = .all
     @Published var visibleRuntimeScopes: [RuntimeScope] = RuntimeScope.allCases
     @Published var isRefreshing = false
     @Published private(set) var homeStatuses: [HomeDataKey: HomeLoadStatus] = [:]
@@ -702,6 +782,24 @@ final class UsageStore: ObservableObject {
     @Published private(set) var visualEnergyMode: VisualEnergyMode = .suspended
     @Published private(set) var codexLiveTasks: CodexTaskLiveSnapshot = .disconnected
     @Published private(set) var taskFocusRequest: TaskFocusRequest?
+    @Published private(set) var inferenceFocusRequest: InferenceFocusRequest?
+    @Published private(set) var antigravityCLIInfo: AntigravityCLIInfo?
+    @Published private(set) var hasCheckedAntigravityCLI = false
+
+    private(set) var lastConcreteRuntimeScope: RuntimeScope = .codex
+    var onSelectedViewScopeChanged: ((RuntimeViewScope) -> Void)?
+    var onDetectedRuntimesRefreshed: (([RuntimeScope]) -> Void)?
+
+    var selectedRuntimeScope: RuntimeScope {
+        selectedViewScope.concreteScope ?? lastConcreteRuntimeScope
+    }
+
+    var aggregateQuotaSummary: AggregateQuotaSummary {
+        AggregateQuotaSummary.build(
+            from: runtimeSnapshots,
+            visibleScopes: visibleRuntimeScopes
+        )
+    }
 
     private var fullTimer: Timer?
     private var taskBoardTimer: Timer?
@@ -710,15 +808,19 @@ final class UsageStore: ObservableObject {
     private var systemTimeZoneObserver: NSObjectProtocol?
     private var powerStateObserver: NSObjectProtocol?
     private var thermalStateObserver: NSObjectProtocol?
+    private var workspaceWakeObserver: NSObjectProtocol?
+    private var wakeRefreshWorkItem: DispatchWorkItem?
     private var statisticsFeedbackTimer: Timer?
     private var hasStarted = false
     private var isMainWindowActive = false
     private var isTaskBoardSelected = false
     private var lastFullRefreshCompletedAt: Date?
+    private var lastFailedQuotaRetryAt: Date?
     private var baseTaskBoards: [RuntimeScope: TaskBoard] = [:]
     private let taskBoardRefreshInterval: TimeInterval = 60
     private let foregroundFullRefreshInterval: TimeInterval = 5 * 60
     private let backgroundFullRefreshInterval: TimeInterval = 15 * 60
+    private let failedQuotaRetryMinimumInterval: TimeInterval = 15
     private let codexTaskClient: CodexTaskEventClient
     private let homeCoordinator: UsageRefreshCoordinator
 
@@ -732,7 +834,11 @@ final class UsageStore: ObservableObject {
             self.isRefreshing = presentation.isRefreshing
             self.apply(presentation.snapshot)
             if self.isSwitchingStatisticsTimeZone,
-               !presentation.sectionStatus(scope: self.selectedRuntimeScope, kind: .local).isWaiting {
+               !presentation.sectionStatus(
+                    viewScope: self.selectedViewScope,
+                    visibleScopes: self.visibleRuntimeScopes,
+                    kind: .local
+               ).isWaiting {
                 self.isSwitchingStatisticsTimeZone = false
                 self.statisticsTransitionMessage = nil
             }
@@ -758,11 +864,155 @@ final class UsageStore: ObservableObject {
         }
     }
 
+    func optionalTotalTodayTokens(for scopes: [RuntimeScope]) -> Int64? {
+        multiRuntimeSnapshot.totalTodayTokens(for: scopes)
+    }
+
+    func statusItemSource(language: WidgetLanguage) -> StatusItemSourceSnapshot {
+        if selectedViewScope.isAll {
+            return StatusItemSourceSnapshot.aggregate(
+                summary: aggregateQuotaSummary,
+                todayTokens: optionalTotalTodayTokens(for: visibleRuntimeScopes),
+                language: language
+            )
+        }
+        let concrete = selectedRuntimeScope
+        if let summary = runtimeSnapshot(for: concrete)?.summary {
+            return StatusItemSourceSnapshot(summary: summary)
+        }
+        return .unavailable(runtime: concrete)
+    }
+
+    func runtimeTokenBreakdownHelp(for period: TokenCardPeriod, language: WidgetLanguage) -> String? {
+        guard selectedViewScope.isAll, visibleRuntimeScopes.count >= 2 else { return nil }
+        var entries: [(scope: RuntimeScope, tokens: Int64, cost: Double, usesRef: Bool)] = []
+        var totalTokens: Int64 = 0
+        for scope in visibleRuntimeScopes {
+            guard let local = runtimeSnapshot(for: scope)?.snapshot.local else { continue }
+            let priced: PricedTokenUsage?
+            let fallbackTok: Int64
+            switch period {
+            case .today:
+                if local.isTodayPending { continue }
+                priced = local.detailedUsage?.today
+                fallbackTok = local.todayTokens
+            case .sevenDay:
+                priced = local.detailedUsage?.sevenDay
+                fallbackTok = local.sevenDayTokens
+            case .lifetime:
+                priced = local.detailedUsage?.lifetime
+                fallbackTok = local.lifetimeTokens
+            }
+            let tok = priced?.tokens.visibleTotalTokens ?? fallbackTok
+            let cost = priced?.estimatedCostUSD ?? 0
+            let usesRef = priced?.usesReferencePricing ?? false
+            totalTokens += tok
+            entries.append((scope, tok, cost, usesRef))
+        }
+        guard !entries.isEmpty else { return nil }
+        let lines = entries.map { entry -> String in
+            let share: String
+            if totalTokens > 0 {
+                let pct = Double(entry.tokens) / Double(totalTokens) * 100
+                share = pct > 0 && pct < 1 ? "<1%" : "\(Int(pct.rounded()))%"
+            } else {
+                share = "0%"
+            }
+            let costPart: String
+            if entry.cost > 0 {
+                costPart = " · \(entry.usesRef ? "≈" : "")\(formatUSD(entry.cost))"
+            } else {
+                costPart = ""
+            }
+            return "\(entry.scope.displayName)：\(formatTokens(entry.tokens)) (\(share))\(costPart)"
+        }
+        let header = language.text("各 Runtime 贡献拆分", "Breakdown by runtime")
+        var allLines = [header] + lines
+        if let monthUsage = snapshot.local?.detailedUsage?.month, monthUsage.estimatedCostUSD > 0 {
+            let prefix = monthUsage.usesReferencePricing ? "≈" : ""
+            var mtdLine = language.text(
+                "本月累计（自然月）：\(prefix)\(formatUSD(monthUsage.estimatedCostUSD))",
+                "Month-to-date: \(prefix)\(formatUSD(monthUsage.estimatedCostUSD))"
+            )
+            if let projection = WoolProgressScale.monthProjection(
+                monthCostUSD: monthUsage.estimatedCostUSD,
+                dayBuckets: snapshot.local?.usageTrend?.dayBuckets,
+                now: snapshot.refreshedAt
+            ) {
+                mtdLine += language.text(
+                    " · 月末预计 \(formatUSD(projection.projectedMonthCostUSD))",
+                    " · Projected \(formatUSD(projection.projectedMonthCostUSD))"
+                )
+            }
+            allLines.append(mtdLine)
+        }
+        return allLines.joined(separator: "\n")
+    }
+
+    func runtimeDailyBreakdown(dayKey: String) -> [(scope: RuntimeScope, tokens: Int64, costUSD: Double)] {
+        guard selectedViewScope.isAll else { return [] }
+        return visibleRuntimeScopes.compactMap { scope in
+            guard let trend = runtimeSnapshot(for: scope)?.snapshot.local?.usageTrend,
+                  let bucket = trend.dayBuckets.first(where: { $0.id == dayKey }),
+                  bucket.tokens > 0 else {
+                return nil
+            }
+            return (scope, bucket.tokens, bucket.usage.estimatedCostUSD)
+        }
+    }
+
+    func runtimeComparisonTrends() -> [ModelUsageTrend] {
+        guard selectedViewScope.isAll else { return [] }
+        return visibleRuntimeScopes.compactMap { scope in
+            guard let trend = runtimeSnapshot(for: scope)?.snapshot.local?.usageTrend else { return nil }
+            return ModelUsageTrend(
+                id: "runtime:\(scope.runtimeId)",
+                model: scope.displayName,
+                dayBuckets: trend.dayBuckets,
+                summary: trend.summary,
+                activeDayCount: trend.activeDayCount
+            )
+        }
+    }
+
+    func projectRuntimeBreakdownHelp(
+        for project: ProjectUsage,
+        timeframe: ProjectTimeframe,
+        language: WidgetLanguage
+    ) -> String? {
+        guard selectedViewScope.isAll, visibleRuntimeScopes.count >= 2 else { return nil }
+        let targetCanonical = canonicalAggregateProjectKey(
+            rawKey: project.id,
+            rawName: project.name,
+            fullPath: project.fullPath
+        ).key
+
+        var parts: [String] = []
+        for scope in visibleRuntimeScopes {
+            guard let board = runtimeSnapshot(for: scope)?.snapshot.local?.projectBoard else { continue }
+            let list = timeframe == .recent ? board.recentProjects : board.allProjects
+            let matchedTokens = list.reduce(Int64(0)) { sum, item in
+                let k = canonicalAggregateProjectKey(
+                    rawKey: item.id,
+                    rawName: item.name,
+                    fullPath: item.fullPath
+                ).key
+                return k == targetCanonical ? sum + item.tokens : sum
+            }
+            if matchedTokens > 0 {
+                parts.append("\(scope.displayName) \(formatTokens(matchedTokens))")
+            }
+        }
+        guard !parts.isEmpty else { return nil }
+        return language.text("来源贡献：", "Sources: ") + parts.joined(separator: " · ")
+    }
+
     func start() {
         guard !hasStarted else { return }
         hasStarted = true
         homeCoordinator.start(context: RuntimeLoadContext.live(statisticsPreference: statisticsPreference))
         lastFullRefreshCompletedAt = Date()
+        refreshAntigravityCLIStatus()
         codexTaskClient.start(reason: .startup)
         systemTimeZoneObserver = NotificationCenter.default.addObserver(
             forName: .NSSystemTimeZoneDidChange,
@@ -786,6 +1036,13 @@ final class UsageStore: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             self?.updateVisualEnergyMode()
+        }
+        workspaceWakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.scheduleWakeRefresh()
         }
         updateVisualEnergyMode()
         scheduleStatisticsRollover()
@@ -820,16 +1077,73 @@ final class UsageStore: ObservableObject {
             NotificationCenter.default.removeObserver(thermalStateObserver)
             self.thermalStateObserver = nil
         }
+        wakeRefreshWorkItem?.cancel()
+        wakeRefreshWorkItem = nil
+        if let workspaceWakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(workspaceWakeObserver)
+            self.workspaceWakeObserver = nil
+        }
         visualEnergyMode = .suspended
         codexTaskClient.stop()
         PerformanceMonitor.shared.flush()
     }
 
-    func refresh(queueIfBusy: Bool = false) {
+    func refresh(queueIfBusy: Bool = false, backgroundPeriodic: Bool = false) {
         guard hasStarted else { return }
-        homeCoordinator.refresh(context: RuntimeLoadContext.live(statisticsPreference: statisticsPreference))
+        wakeRefreshWorkItem?.cancel()
+        wakeRefreshWorkItem = nil
+        homeCoordinator.refresh(
+            context: RuntimeLoadContext.live(statisticsPreference: statisticsPreference),
+            fastScopes: backgroundPeriodic ? visibleRuntimeScopes : nil
+        )
+        if !backgroundPeriodic {
+            refreshAntigravityCLIStatus()
+        }
         lastFullRefreshCompletedAt = Date()
         scheduleFullRefreshTimer()
+    }
+
+    private func scheduleWakeRefresh() {
+        guard hasStarted else { return }
+        wakeRefreshWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.hasStarted else { return }
+            self.wakeRefreshWorkItem = nil
+            self.refresh(queueIfBusy: true)
+        }
+        wakeRefreshWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
+    }
+
+    private func refreshFailedQuotasIfNeeded() {
+        guard hasStarted, !isRefreshing else { return }
+        let now = Date()
+        if let lastFailedQuotaRetryAt,
+           now.timeIntervalSince(lastFailedQuotaRetryAt) < failedQuotaRetryMinimumInterval {
+            return
+        }
+        let launched = homeCoordinator.refreshUnavailableQuotas(
+            scopes: visibleRuntimeScopes,
+            context: RuntimeLoadContext.live(statisticsPreference: statisticsPreference)
+        )
+        if launched {
+            lastFailedQuotaRetryAt = now
+        }
+    }
+
+    private func refreshAntigravityCLIStatus() {
+        let context = RuntimeLoadContext.live(statisticsPreference: statisticsPreference)
+        let home = context.homeDirectory
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let info = AntigravityExecutableLocator.resolve(homeDirectory: home)
+            let detected = RuntimeAvailabilityDetector.detect(homeDirectory: home)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.antigravityCLIInfo = info
+                self.hasCheckedAntigravityCLI = true
+                self.onDetectedRuntimesRefreshed?(detected)
+            }
+        }
     }
 
     func updateStatisticsTimeZone(_ preference: StatisticsTimeZonePreference) {
@@ -845,8 +1159,26 @@ final class UsageStore: ObservableObject {
     }
 
     func homeStatus(scope: RuntimeScope? = nil, kind: HomeDataKind) -> HomeLoadStatus {
-        let effectiveScope = kind == .leadership ? nil : (scope ?? selectedRuntimeScope)
-        return homeStatuses[HomeDataKey(scope: effectiveScope, kind: kind)] ?? HomeLoadStatus()
+        if kind == .leadership {
+            return homeStatuses[HomeDataKey(scope: nil, kind: .leadership)] ?? HomeLoadStatus()
+        }
+        if let scope {
+            return homeStatuses[HomeDataKey(scope: scope, kind: kind)] ?? HomeLoadStatus()
+        }
+        return homeStatus(viewScope: selectedViewScope, kind: kind)
+    }
+
+    func homeStatus(viewScope: RuntimeViewScope, kind: HomeDataKind) -> HomeLoadStatus {
+        if kind == .leadership {
+            return homeStatuses[HomeDataKey(scope: nil, kind: .leadership)] ?? HomeLoadStatus()
+        }
+        if let concrete = viewScope.concreteScope {
+            return homeStatuses[HomeDataKey(scope: concrete, kind: kind)] ?? HomeLoadStatus()
+        }
+        let scopes = visibleRuntimeScopes.isEmpty ? RuntimeScope.allCases : visibleRuntimeScopes
+        return HomeLoadStatus.aggregate(scopes.map {
+            homeStatuses[HomeDataKey(scope: $0, kind: kind)] ?? HomeLoadStatus()
+        })
     }
 
     func homeStatusText(kind: HomeDataKind, language: WidgetLanguage) -> String {
@@ -882,9 +1214,23 @@ final class UsageStore: ObservableObject {
     }
 
     func selectRuntime(_ scope: RuntimeScope) {
-        let nextScope = visibleRuntimeScopes.contains(scope) ? scope : (visibleRuntimeScopes.first ?? scope)
-        selectedRuntimeScope = nextScope
-        snapshot = multiRuntimeSnapshot.displaySnapshot(for: nextScope)
+        selectViewScope(RuntimeViewScope(scope), persist: true)
+    }
+
+    func selectViewScope(_ viewScope: RuntimeViewScope, persist: Bool = true) {
+        let resolved = RuntimeViewScope.resolved(
+            preferred: viewScope,
+            visibleScopes: visibleRuntimeScopes,
+            defaultWhenMultiRuntime: .all
+        )
+        selectedViewScope = resolved
+        if let concrete = resolved.concreteScope {
+            lastConcreteRuntimeScope = concrete
+        }
+        snapshot = multiRuntimeSnapshot.displaySnapshot(for: resolved)
+        if persist {
+            onSelectedViewScopeChanged?(resolved)
+        }
         updateCodexTaskConnection()
     }
 
@@ -893,11 +1239,40 @@ final class UsageStore: ObservableObject {
         taskFocusRequest = TaskFocusRequest(id: UUID(), runtimeScope: scope, threadID: threadID)
     }
 
+    func requestInferenceFocus(scope: RuntimeScope, comboID: String?) {
+        if !(selectedViewScope.isAll && visibleRuntimeScopes.contains(scope)) {
+            selectRuntime(scope)
+        }
+        inferenceFocusRequest = InferenceFocusRequest(id: UUID(), runtimeScope: scope, comboID: comboID)
+    }
+
     func attentionItems(for scopes: [RuntimeScope], updateResult: AppUpdateResult) -> [TaskAttentionItem] {
         var items: [TaskAttentionItem] = []
         for scope in scopes {
             guard let runtime = runtimeSnapshot(for: scope) else { continue }
             items.append(contentsOf: runtime.snapshot.taskBoard?.attentionItems(scope: scope) ?? [])
+            if scope == .codex,
+               let highRisk = InferencePulseBuilder.highRiskAttention(
+                   history: runtime.snapshot.local?.inferencePerformance,
+                   isTodayPending: runtime.snapshot.local?.isTodayPending == true
+               ) {
+                let modelShort = highRisk.model.replacingOccurrences(of: "gpt-", with: "")
+                let effortLabel = formattedModelInferenceEffort(highRisk.effort)
+                let deltaPart: String = if let delta = highRisk.shareDeltaPercent {
+                    " \(Int((delta * 100).rounded()))%"
+                } else {
+                    ""
+                }
+                items.append(TaskAttentionItem(
+                    id: "inference-drift-\(highRisk.comboID)",
+                    kind: .inferenceDegradation,
+                    runtimeScope: .codex,
+                    threadID: nil,
+                    comboID: highRisk.comboID,
+                    title: "\(modelShort) \(effortLabel) · \(highRisk.riskScore)\(deltaPart)",
+                    since: nil
+                ))
+            }
             if runtime.status == .unavailable || runtime.status == .stale || runtime.status == .snapshotNeeded {
                 items.append(TaskAttentionItem(
                     id: "data-\(scope.runtimeId)-\(runtime.status.rawValue)",
@@ -933,10 +1308,21 @@ final class UsageStore: ObservableObject {
         runtimeSnapshots.first { $0.scope == scope }
     }
 
-    func updateVisibleRuntimeScopes(_ scopes: [RuntimeScope]) {
-        visibleRuntimeScopes = scopes.isEmpty ? RuntimeScope.allCases : scopes
-        if !visibleRuntimeScopes.contains(selectedRuntimeScope) {
-            selectRuntime(visibleRuntimeScopes.first ?? selectedRuntimeScope)
+    func updateVisibleRuntimeScopes(_ scopes: [RuntimeScope], preferredViewScope: RuntimeViewScope? = nil) {
+        let normalized = scopes.isEmpty ? [.codex] : scopes
+        visibleRuntimeScopes = normalized
+        homeCoordinator.updateVisibleRuntimeScopes(normalized)
+        let target = preferredViewScope ?? selectedViewScope
+        let resolved = RuntimeViewScope.resolved(
+            preferred: target,
+            visibleScopes: normalized,
+            defaultWhenMultiRuntime: .all
+        )
+        if resolved != selectedViewScope || preferredViewScope != nil {
+            selectViewScope(resolved, persist: false)
+        } else {
+            snapshot = multiRuntimeSnapshot.displaySnapshot(for: selectedViewScope)
+            updateCodexTaskConnection()
         }
     }
 
@@ -948,7 +1334,10 @@ final class UsageStore: ObservableObject {
         homeCoordinator.setWindowVisible(isActive)
         scheduleFullRefreshTimer()
         if isActive {
-            refreshIfStale(maximumAge: foregroundFullRefreshInterval)
+            let didFullRefresh = refreshIfStale(maximumAge: foregroundFullRefreshInterval)
+            if !didFullRefresh {
+                refreshFailedQuotasIfNeeded()
+            }
         }
         updateTaskBoardPollingState(refreshImmediately: isTaskBoardPollingEnabled)
         updateCodexTaskConnection()
@@ -1014,17 +1403,19 @@ final class UsageStore: ObservableObject {
         }
     }
 
-    func refreshIfStale(maximumAge: TimeInterval) {
+    @discardableResult
+    func refreshIfStale(maximumAge: TimeInterval) -> Bool {
         // An in-flight full refresh will make the snapshot fresh; queueing a
         // second one here commonly doubles startup work when occlusion state
         // arrives just after the initial load begins.
-        guard !isRefreshing else { return }
+        guard !isRefreshing else { return false }
         guard let lastFullRefreshCompletedAt else {
             refresh(queueIfBusy: true)
-            return
+            return true
         }
-        guard Date().timeIntervalSince(lastFullRefreshCompletedAt) >= maximumAge else { return }
+        guard Date().timeIntervalSince(lastFullRefreshCompletedAt) >= maximumAge else { return false }
         refresh(queueIfBusy: true)
+        return true
     }
 
     func setTaskBoardSelected(_ isSelected: Bool) {
@@ -1038,13 +1429,16 @@ final class UsageStore: ObservableObject {
     func setStatusPopoverVisible(_ isVisible: Bool) {
         if isVisible {
             codexTaskClient.start(reason: .popover)
+            refreshFailedQuotasIfNeeded()
         } else if !isTaskBoardPollingEnabled {
             codexTaskClient.stopIfIdle()
         }
     }
 
     private func updateCodexTaskConnection() {
-        if isTaskBoardPollingEnabled && selectedRuntimeScope == .codex {
+        let codexActiveInView = selectedViewScope == .codex
+            || (selectedViewScope.isAll && visibleRuntimeScopes.contains(.codex))
+        if isTaskBoardPollingEnabled && codexActiveInView {
             codexTaskClient.start(reason: .taskUI)
         } else {
             codexTaskClient.stopIfIdle()
@@ -1070,7 +1464,8 @@ final class UsageStore: ObservableObject {
             interval: interval,
             repeats: true
         ) { [weak self] _ in
-            self?.refresh()
+            guard let self else { return }
+            self.refresh(backgroundPeriodic: !self.isMainWindowActive)
         }
         timer.tolerance = interval * 0.1
         RunLoop.main.add(timer, forMode: .common)
@@ -1094,44 +1489,71 @@ final class UsageStore: ObservableObject {
 
     private func refreshTaskBoard() {
         guard hasStarted else { return }
-        if selectedRuntimeScope == .codex { codexTaskClient.refreshThreads() }
-        homeCoordinator.refreshTasks(scope: selectedRuntimeScope)
+        switch selectedViewScope {
+        case .all:
+            if visibleRuntimeScopes.contains(.codex) {
+                codexTaskClient.refreshThreads()
+            }
+            for scope in visibleRuntimeScopes {
+                homeCoordinator.refreshTasks(scope: scope)
+            }
+        case .codex:
+            codexTaskClient.refreshThreads()
+            homeCoordinator.refreshTasks(scope: .codex)
+        case .claudeCode:
+            homeCoordinator.refreshTasks(scope: .claudeCode)
+        case .antigravity:
+            homeCoordinator.refreshTasks(scope: .antigravity)
+        }
     }
 
     private func apply(_ multiSnapshot: MultiRuntimeUsageSnapshot) {
         let performanceSpan = PerformanceMonitor.shared.begin(.statePublish)
         defer { PerformanceMonitor.shared.end(performanceSpan) }
-        // Each source was already reconciled by the coordinator. A failed
-        // account read must not reuse windows from an unverified identity.
         let reconciledRuntimes = multiSnapshot.runtimes
-        // The coordinator preserves valid boards on a source failure and clears
-        // them when the day/timezone changes. Mirror both decisions here.
         baseTaskBoards.removeAll(keepingCapacity: true)
         for runtime in reconciledRuntimes {
             if let board = runtime.snapshot.taskBoard {
                 baseTaskBoards[runtime.scope] = board
             }
         }
+        var mergedLiveCodex = false
         let displayedRuntimes = reconciledRuntimes.map { runtime -> RuntimeUsageSnapshot in
             guard runtime.scope == .codex, codexLiveTasks.records.values.contains(where: \.isRealtime) else { return runtime }
+            mergedLiveCodex = true
             let board = baseTaskBoards[.codex] ?? TaskBoard(refreshedAt: codexLiveTasks.refreshedAt, columns: [])
             return runtime.replacingTaskBoard(board.mergingHomeTasks(codexLiveTasks))
+        }
+        let aggregateSnapshot: UsageSnapshot
+        if mergedLiveCodex {
+            let mergedBoard = AgentUsageAggregator().aggregateTaskBoards(
+                displayedRuntimes,
+                scopes: visibleRuntimeScopes,
+                at: multiSnapshot.refreshedAt
+            )
+            aggregateSnapshot = multiSnapshot.aggregate.replacingTaskBoard(mergedBoard)
+        } else {
+            aggregateSnapshot = multiSnapshot.aggregate
         }
         let reconciledSnapshot = MultiRuntimeUsageSnapshot(
             refreshedAt: multiSnapshot.refreshedAt,
             runtimes: displayedRuntimes,
-            aggregate: multiSnapshot.aggregate,
+            aggregate: aggregateSnapshot,
             leadership: multiSnapshot.leadership,
             statisticsIdentity: multiSnapshot.statisticsIdentity
         )
-        let nextScope = reconciledSnapshot.defaultScope(
-            preferred: selectedRuntimeScope,
-            allowedScopes: visibleRuntimeScopes
+        let nextViewScope = RuntimeViewScope.resolved(
+            preferred: selectedViewScope,
+            visibleScopes: visibleRuntimeScopes,
+            defaultWhenMultiRuntime: .all
         )
+        if let concrete = nextViewScope.concreteScope {
+            lastConcreteRuntimeScope = concrete
+        }
         multiRuntimeSnapshot = reconciledSnapshot
         runtimeSnapshots = displayedRuntimes
-        selectedRuntimeScope = nextScope
-        snapshot = reconciledSnapshot.displaySnapshot(for: nextScope)
+        selectedViewScope = nextViewScope
+        snapshot = reconciledSnapshot.displaySnapshot(for: nextViewScope)
     }
 
     private func applyTaskBoard(_ taskBoard: TaskBoard?, for scope: RuntimeScope) {
@@ -1160,7 +1582,12 @@ final class UsageStore: ObservableObject {
 
         guard runtimeSnapshots[index].snapshot.taskBoard?.columns != taskBoard?.columns else { return }
         runtimeSnapshots[index] = runtimeSnapshots[index].replacingTaskBoard(taskBoard)
-        let aggregate = multiRuntimeSnapshot.aggregate
+        let mergedAggregateBoard = AgentUsageAggregator().aggregateTaskBoards(
+            runtimeSnapshots,
+            scopes: visibleRuntimeScopes,
+            at: Date()
+        )
+        let aggregate = multiRuntimeSnapshot.aggregate.replacingTaskBoard(mergedAggregateBoard)
         multiRuntimeSnapshot = MultiRuntimeUsageSnapshot(
             refreshedAt: multiRuntimeSnapshot.refreshedAt,
             runtimes: runtimeSnapshots,
@@ -1168,8 +1595,10 @@ final class UsageStore: ObservableObject {
             leadership: multiRuntimeSnapshot.leadership,
             statisticsIdentity: multiRuntimeSnapshot.statisticsIdentity
         )
-        if selectedRuntimeScope == scope {
+        if selectedViewScope == RuntimeViewScope(scope) {
             snapshot = runtimeSnapshots[index].snapshot
+        } else if selectedViewScope.isAll {
+            snapshot = aggregate
         }
     }
 }
@@ -1178,9 +1607,9 @@ final class CodexUsageReader {
     private let fileManager = FileManager.default
     private var sqliteReadFailed = false
     private let codexExecutablePath: String?
-    private let localAnalyticsCacheVersion = 15
+    private let localAnalyticsCacheVersion = 16
     private let sessionUsageCacheVersion = 10
-    private let inferenceSampleSchemaVersion = 2
+    private let inferenceSampleSchemaVersion = 4
     private static let memorySessionUsageCacheLimit = 64
     private static let persistentSessionUsageCacheLimit = 1_024
     private static let maximumPersistentCacheBytes: Int64 = 128 * 1_024 * 1_024
@@ -1277,11 +1706,18 @@ final class CodexUsageReader {
         var cloudLifetimeTokens: Int64?
     }
 
+    private struct AppServerAttempt {
+        var snapshot = AppServerSnapshot()
+        var messages: [String] = []
+        var receivedValidRPC = false
+        var timedOut = false
+        var terminationStatus: Int32?
+    }
+
     private func readAppServer(messages: inout [String], quotaOnly: Bool = false) -> AppServerSnapshot {
         // Presentation has its own four-second deadline. Keep the request alive
         // long enough to accept a valid late reply (real quota reads can take >4s).
         let responseDeadline = DispatchTime.now() + 12
-        let responseIDs = quotaOnly ? [2, 3] : [2, 3, 4]
         let performanceSpan = PerformanceMonitor.shared.begin(.appServerQuota)
         defer { PerformanceMonitor.shared.end(performanceSpan) }
         guard let codexPath = codexExecutablePath ?? resolveCodexExecutablePath() else {
@@ -1289,9 +1725,57 @@ final class CodexUsageReader {
             return AppServerSnapshot()
         }
 
+        var attempt = runAppServerOnce(
+            codexPath: codexPath,
+            arguments: ["app-server", "--disable", "plugins"],
+            quotaOnly: quotaOnly,
+            deadline: responseDeadline
+        )
+        let remainingNanoseconds = Int64(responseDeadline.uptimeNanoseconds) - Int64(DispatchTime.now().uptimeNanoseconds)
+        if !attempt.receivedValidRPC,
+           !attempt.timedOut,
+           attempt.terminationStatus != 0,
+           remainingNanoseconds >= 1_500_000_000 {
+            attempt = runAppServerOnce(
+                codexPath: codexPath,
+                arguments: ["app-server"],
+                quotaOnly: quotaOnly,
+                deadline: responseDeadline
+            )
+        }
+
+        var finalSnapshot = attempt.snapshot
+        messages.append(contentsOf: attempt.messages)
+        messages.append(contentsOf: finalSnapshot.rateLimitDiagnostics)
+        if quotaOnly, finalSnapshot.quotaReadSucceeded, finalSnapshot.account == nil {
+            finalSnapshot.quotaReadSucceeded = false
+            finalSnapshot.fiveHourQuota = nil
+            finalSnapshot.sevenDayQuota = nil
+            finalSnapshot.monthlyQuota = nil
+            finalSnapshot.credits = nil
+            messages.append("Codex 账户信息尚未确认，额度暂未更新")
+        }
+
+        return finalSnapshot
+    }
+
+    private func runAppServerOnce(
+        codexPath: String,
+        arguments: [String],
+        quotaOnly: Bool,
+        deadline: DispatchTime
+    ) -> AppServerAttempt {
+        let responseIDs = quotaOnly ? [2, 3] : [2, 3, 4]
         let process = Process()
         process.executableURL = URL(fileURLWithPath: codexPath)
-        process.arguments = ["app-server"]
+        process.arguments = arguments
+        for candidate in ["/private/var/empty", "/var/empty"] {
+            var dirInfo = stat()
+            if lstat(candidate, &dirInfo) == 0, (dirInfo.st_mode & S_IFMT) == S_IFDIR {
+                process.currentDirectoryURL = URL(fileURLWithPath: candidate, isDirectory: true)
+                break
+            }
+        }
 
         let input = Pipe()
         let output = Pipe()
@@ -1302,8 +1786,7 @@ final class CodexUsageReader {
         do {
             try process.run()
         } catch {
-            messages.append("app-server 启动失败")
-            return AppServerSnapshot()
+            return AppServerAttempt(messages: ["app-server 启动失败"])
         }
 
         let writeLock = NSLock()
@@ -1330,6 +1813,7 @@ final class CodexUsageReader {
         var snapshot = AppServerSnapshot()
         var completed = Set<Int>()
         var sentAccountRequests = false
+        var receivedValidRPC = false
         var appServerMessages: [String] = []
 
         func markComplete(_ id: Int) {
@@ -1347,6 +1831,10 @@ final class CodexUsageReader {
                 let object = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
                 let id = object["id"] as? Int
             else { return }
+
+            lock.lock()
+            receivedValidRPC = true
+            lock.unlock()
 
             if id == 1 {
                 lock.lock()
@@ -1405,14 +1893,14 @@ final class CodexUsageReader {
             writeLock.unlock()
             terminate(process)
             try? outputHandle.close()
-            messages.append("app-server 输出读取失败")
-            return AppServerSnapshot()
+            return AppServerAttempt(messages: ["app-server 输出读取失败"])
         }
         let readerGroup = DispatchGroup()
         let maximumOutputBufferBytes = 1 * 1_024 * 1_024
         readerGroup.enter()
         DispatchQueue.global(qos: .utility).async {
             defer {
+                responseIDs.forEach(markComplete)
                 Darwin.close(outputDescriptor)
                 readerGroup.leave()
             }
@@ -1463,7 +1951,8 @@ final class CodexUsageReader {
             ]
         ])
 
-        if responseGroup.wait(timeout: responseDeadline) == .timedOut {
+        let timedOut = responseGroup.wait(timeout: deadline) == .timedOut
+        if timedOut {
             lock.lock()
             appServerMessages.append("app-server 响应超时")
             lock.unlock()
@@ -1473,6 +1962,18 @@ final class CodexUsageReader {
         acceptsWrites = false
         try? inputHandle.close()
         writeLock.unlock()
+
+        lock.lock()
+        let hadValidRPC = receivedValidRPC
+        lock.unlock()
+        if !timedOut && !hadValidRPC && process.isRunning {
+            let waitEnd = ProcessInfo.processInfo.systemUptime + 0.1
+            while process.isRunning && ProcessInfo.processInfo.systemUptime < waitEnd {
+                usleep(5_000)
+            }
+        }
+        let terminationStatus: Int32? = process.isRunning ? nil : process.terminationStatus
+
         if process.isRunning {
             let pid = process.processIdentifier
             process.terminate()
@@ -1488,22 +1989,18 @@ final class CodexUsageReader {
         }
 
         lock.lock()
-        var finalSnapshot = snapshot
+        let finalSnapshot = snapshot
         let finalAppServerMessages = appServerMessages
+        let finalReceivedValidRPC = receivedValidRPC
         lock.unlock()
 
-        messages.append(contentsOf: finalAppServerMessages)
-        messages.append(contentsOf: finalSnapshot.rateLimitDiagnostics)
-        if quotaOnly, finalSnapshot.quotaReadSucceeded, finalSnapshot.account == nil {
-            finalSnapshot.quotaReadSucceeded = false
-            finalSnapshot.fiveHourQuota = nil
-            finalSnapshot.sevenDayQuota = nil
-            finalSnapshot.monthlyQuota = nil
-            finalSnapshot.credits = nil
-            messages.append("Codex 账户信息尚未确认，额度暂未更新")
-        }
-
-        return finalSnapshot
+        return AppServerAttempt(
+            snapshot: finalSnapshot,
+            messages: finalAppServerMessages,
+            receivedValidRPC: finalReceivedValidRPC,
+            timedOut: timedOut,
+            terminationStatus: terminationStatus
+        )
     }
 
     private func parseAccount(_ result: [String: Any]) -> AccountInfo? {
@@ -1869,7 +2366,7 @@ final class CodexUsageReader {
     ) -> LocalAnalytics {
         let calendar = statistics.calendar
         let trendStart = calendar.date(byAdding: .day, value: -190, to: dayStart) ?? sevenDayStart
-        let inferenceHistoryStart = calendar.date(byAdding: .day, value: -27, to: dayStart) ?? dayStart
+        let inferenceHistoryStart = calendar.date(byAdding: .day, value: -28, to: dayStart) ?? dayStart
         let inferenceRetentionStart = calendar.date(byAdding: .day, value: -34, to: dayStart)
             ?? inferenceHistoryStart
         var inferenceArchive = ModelInferenceHistoryStore.load(fileManager: fileManager, now: dayStart)
@@ -1886,7 +2383,7 @@ final class CodexUsageReader {
 
         func makeInferenceHistory() -> ModelInferencePerformanceHistory? {
             ModelInferencePerformanceBuilder.makeHistory(
-                samples: inferenceArchive.samples,
+                rows: inferenceArchive.sampleRows,
                 recordingStartedAt: inferenceArchive.recordingStartedAt,
                 dayStart: dayStart,
                 calendar: calendar
@@ -2621,12 +3118,13 @@ final class CodexUsageReader {
         }
 
         let baseEventPattern = #""type":"(session_meta|turn_context|thread_settings_applied|token_count|function_call|custom_tool_call)""#
-        let inferenceEventPattern = #""type":"(session_meta|turn_context|thread_settings_applied|token_count|function_call|custom_tool_call|function_call_output|custom_tool_call_output|tool_search_call|tool_search_output|web_search_call|mcp_tool_call_end|web_search_end|patch_apply_end|image_generation_end|reasoning|agent_message|agent_reasoning)"|"role":"assistant""#
+        let inferenceEventPattern = #""type":"(session_meta|turn_context|thread_settings_applied|token_count|token_usage_record|function_call|custom_tool_call|function_call_output|custom_tool_call_output|tool_search_call|tool_search_output|web_search_call|mcp_tool_call_end|web_search_end|patch_apply_end|image_generation_end|reasoning|agent_message|agent_reasoning)"|"role":"assistant""#
         let eventPattern = collectInference ? inferenceEventPattern : baseEventPattern
         let sessionMetaNeedle = Data(#""type":"session_meta""#.utf8)
         let turnContextNeedle = Data(#""type":"turn_context""#.utf8)
         let threadSettingsNeedle = Data(#""type":"thread_settings_applied""#.utf8)
         let tokenCountNeedle = Data(#""type":"token_count""#.utf8)
+        let tokenUsageRecordNeedle = Data(#""type":"token_usage_record""#.utf8)
         let functionCallNeedle = Data(#""type":"function_call""#.utf8)
         let customToolCallNeedle = Data(#""type":"custom_tool_call""#.utf8)
         let inferenceBoundaryNeedles = [
@@ -2655,6 +3153,7 @@ final class CodexUsageReader {
             turnContextNeedle: turnContextNeedle,
             threadSettingsNeedle: threadSettingsNeedle,
             tokenCountNeedle: tokenCountNeedle,
+            tokenUsageRecordNeedle: tokenUsageRecordNeedle,
             functionCallNeedle: functionCallNeedle,
             customToolCallNeedle: customToolCallNeedle,
             inferenceBoundaryNeedles: inferenceBoundaryNeedles,
@@ -2713,6 +3212,7 @@ final class CodexUsageReader {
                         turnContextNeedle: turnContextNeedle,
                         threadSettingsNeedle: threadSettingsNeedle,
                         tokenCountNeedle: tokenCountNeedle,
+                        tokenUsageRecordNeedle: tokenUsageRecordNeedle,
                         functionCallNeedle: functionCallNeedle,
                         customToolCallNeedle: customToolCallNeedle,
                         inferenceBoundaryNeedles: inferenceBoundaryNeedles,
@@ -2747,6 +3247,7 @@ final class CodexUsageReader {
                 turnContextNeedle: turnContextNeedle,
                 threadSettingsNeedle: threadSettingsNeedle,
                 tokenCountNeedle: tokenCountNeedle,
+                tokenUsageRecordNeedle: tokenUsageRecordNeedle,
                 functionCallNeedle: functionCallNeedle,
                 customToolCallNeedle: customToolCallNeedle,
                 inferenceBoundaryNeedles: inferenceBoundaryNeedles,
@@ -2818,6 +3319,7 @@ final class CodexUsageReader {
         turnContextNeedle: Data,
         threadSettingsNeedle: Data,
         tokenCountNeedle: Data,
+        tokenUsageRecordNeedle: Data,
         functionCallNeedle: Data,
         customToolCallNeedle: Data,
         inferenceBoundaryNeedles: [Data],
@@ -2878,6 +3380,7 @@ final class CodexUsageReader {
                 turnContextNeedle: turnContextNeedle,
                 threadSettingsNeedle: threadSettingsNeedle,
                 tokenCountNeedle: tokenCountNeedle,
+                tokenUsageRecordNeedle: tokenUsageRecordNeedle,
                 functionCallNeedle: functionCallNeedle,
                 customToolCallNeedle: customToolCallNeedle,
                 inferenceBoundaryNeedles: inferenceBoundaryNeedles,
@@ -2905,6 +3408,7 @@ final class CodexUsageReader {
                 turnContextNeedle: turnContextNeedle,
                 threadSettingsNeedle: threadSettingsNeedle,
                 tokenCountNeedle: tokenCountNeedle,
+                tokenUsageRecordNeedle: tokenUsageRecordNeedle,
                 functionCallNeedle: functionCallNeedle,
                 customToolCallNeedle: customToolCallNeedle,
                 inferenceBoundaryNeedles: inferenceBoundaryNeedles,
@@ -2934,10 +3438,11 @@ final class CodexUsageReader {
         fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let plain = ISO8601DateFormatter()
         func needle(_ type: String) -> Data { Data(("\"type\":\"" + type + "\"").utf8) }
-        let pattern = #""type":"(session_meta|turn_context|thread_settings_applied|token_count|function_call|custom_tool_call|function_call_output|custom_tool_call_output|tool_search_call|tool_search_output|web_search_call|mcp_tool_call_end|web_search_end|patch_apply_end|image_generation_end|reasoning|agent_message|agent_reasoning)"|"role":"assistant""#
+        let pattern = #""type":"(session_meta|turn_context|thread_settings_applied|token_count|token_usage_record|function_call|custom_tool_call|function_call_output|custom_tool_call_output|tool_search_call|tool_search_output|web_search_call|mcp_tool_call_end|web_search_end|patch_apply_end|image_generation_end|reasoning|agent_message|agent_reasoning)"|"role":"assistant""#
         guard let parsed = parseSessionUsageWithGrep(url: url, eventPattern: pattern,
             sessionMetaNeedle: needle("session_meta"), turnContextNeedle: needle("turn_context"),
             threadSettingsNeedle: needle("thread_settings_applied"), tokenCountNeedle: needle("token_count"),
+            tokenUsageRecordNeedle: needle("token_usage_record"),
             functionCallNeedle: needle("function_call"), customToolCallNeedle: needle("custom_tool_call"),
             inferenceBoundaryNeedles: inferenceBoundaryPayloadTypes.map(needle),
             modelOutputNeedles: modelOutputPayloadTypes.map(needle) + [Data(#""role":"assistant""#.utf8)],
@@ -2957,6 +3462,7 @@ final class CodexUsageReader {
         turnContextNeedle: Data,
         threadSettingsNeedle: Data,
         tokenCountNeedle: Data,
+        tokenUsageRecordNeedle: Data,
         functionCallNeedle: Data,
         customToolCallNeedle: Data,
         inferenceBoundaryNeedles: [Data],
@@ -2979,10 +3485,11 @@ final class CodexUsageReader {
         let isTurnContext = lineData.range(of: turnContextNeedle) != nil
         let isThreadSettings = lineData.range(of: threadSettingsNeedle) != nil
         let isTokenEvent = lineData.range(of: tokenCountNeedle) != nil
+        let isTokenUsageRecord = lineData.range(of: tokenUsageRecordNeedle) != nil
         let isToolEvent = lineData.range(of: functionCallNeedle) != nil || lineData.range(of: customToolCallNeedle) != nil
         let mightBeInferenceBoundary = inferenceBoundaryNeedles.contains { lineData.range(of: $0) != nil }
         let mightBeModelOutput = modelOutputNeedles.contains { lineData.range(of: $0) != nil }
-        guard isSessionMeta || isTurnContext || isThreadSettings || isTokenEvent || isToolEvent || mightBeInferenceBoundary || mightBeModelOutput else {
+        guard isSessionMeta || isTurnContext || isThreadSettings || isTokenEvent || isTokenUsageRecord || isToolEvent || mightBeInferenceBoundary || mightBeModelOutput else {
             return
         }
         guard let object = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
@@ -2992,6 +3499,31 @@ final class CodexUsageReader {
         if object["type"] as? String == "session_meta" {
             if let parentId = payload["forked_from_id"] as? String, !parentId.isEmpty {
                 forkedFromId = parentId
+            }
+            return
+        }
+
+        if object["type"] as? String == "token_usage_record" {
+            if let timestamp = object["timestamp"] as? String,
+               let date = fractionalFormatter.date(from: timestamp) ?? plainFormatter.date(from: timestamp),
+               let usageObject = payload["usage"] as? [String: Any] {
+                let usageSample = tokenCounterSample(from: usageObject)
+                let cumulativeSample = (payload["thread_token_usage"] as? [String: Any]).map {
+                    tokenCounterSample(from: $0)
+                }
+                let eventIdentity = CodexTokenEventIdentity(
+                    cumulative: cumulativeSample,
+                    lastUsage: usageSample
+                )
+                if let inferenceSample = inferenceTracker.consumeTokenEvent(
+                    at: date,
+                    lastUsage: usageSample,
+                    modelOverride: payload["model"] as? String,
+                    source: .tokenUsageRecord,
+                    eventIdentity: eventIdentity
+                ) {
+                    inferenceSamples.append(inferenceSample)
+                }
             }
             return
         }
@@ -3068,6 +3600,7 @@ final class CodexUsageReader {
         if let inferenceSample = inferenceTracker.consumeTokenEvent(
             at: date,
             lastUsage: lastUsageSample,
+            source: .tokenCount,
             eventIdentity: eventIdentity
         ) {
             inferenceSamples.append(inferenceSample)
@@ -3721,7 +4254,8 @@ private func estimatedCostUSD(
     serviceTier: String? = nil
 ) -> Double {
     price.estimate(input: tokens.inputTokens, cached: tokens.cachedInputTokens,
-                   write: tokens.cacheWriteInputTokens, output: tokens.outputTokens, serviceTier: serviceTier)
+                   write: tokens.cacheWriteInputTokens, write1h: tokens.cacheWrite1hInputTokens,
+                   output: tokens.outputTokens, serviceTier: serviceTier)
 }
 
 private enum ModelPricingSelfTest {
@@ -3755,7 +4289,7 @@ private enum ModelPricingSelfTest {
         expect(!sol.usesReferencePricing, "gpt-5.6 should use an explicit price")
         expect(terra.model == "gpt-5.6-terra", "terra snapshots should preserve the terra price")
         expect(luna.model == "gpt-5.6-luna", "luna matching should be case-insensitive")
-        expect(nearlyEqual(estimatedCostUSD(tokens: sampleTokens, price: sol), 0.456), "Sol cached input estimate should use the split rates")
+        expect(nearlyEqual(estimatedCostUSD(tokens: sampleTokens, price: sol), 0.62), "GPT-5.6 Sol standard cached input estimate should use the post-promo rates")
         expect(nearlyEqual(estimatedCostUSD(tokens: sampleTokens, price: terra), 0.248), "Terra should use the official standard API rates")
         expect(nearlyEqual(estimatedCostUSD(tokens: sampleTokens, price: luna), 0.0248), "Luna should use the official standard API rates")
         expect(nearlyEqual(gpt55.inputPerMillion, 5) && nearlyEqual(gpt55.cachedInputPerMillion, 0.5) && nearlyEqual(gpt55.outputPerMillion, 30), "GPT-5.5 should use the official standard API rates")
@@ -3772,8 +4306,8 @@ private enum ModelPricingSelfTest {
             reasoningOutputTokens: 0,
             totalTokens: 110_000
         )
-        expect(nearlyEqual(estimatedCostUSD(tokens: cacheWriteTokens, price: sol), 0.466), "GPT-5.6 cache writes should use the 1.25x write rate")
-        expect(nearlyEqual(estimatedCostUSD(tokens: cacheWriteTokens, price: sol, serviceTier: "priority"), 0.932), "GPT-5.6 Fast mode should use the published 2x API rates")
+        expect(nearlyEqual(estimatedCostUSD(tokens: cacheWriteTokens, price: sol), 0.6325), "GPT-5.6 cache writes should use the 1.25x standard write rate")
+        expect(nearlyEqual(estimatedCostUSD(tokens: cacheWriteTokens, price: sol, serviceTier: "priority"), 1.265), "GPT-5.6 Fast mode should use the published 2x API rates")
         expect(nearlyEqual(estimatedCostUSD(tokens: cacheWriteTokens, price: gpt55, serviceTier: "fast"), 1.55), "GPT-5.5 Fast mode should use the published 2.5x API rates")
 
         let longContextTokens = TokenBreakdown(
@@ -3784,11 +4318,60 @@ private enum ModelPricingSelfTest {
             reasoningOutputTokens: 0,
             totalTokens: 400_000
         )
-        expect(nearlyEqual(estimatedCostUSD(tokens: longContextTokens, price: sol), 4.88), "GPT-5.6 long context should use 2x input and 1.5x output rates")
+        expect(nearlyEqual(estimatedCostUSD(tokens: longContextTokens, price: sol), 6.85), "GPT-5.6 long context should use 2x input and 1.5x output rates")
         expect(isFastServiceTier("priority") && isFastServiceTier("FAST") && !isFastServiceTier("default"), "service tier normalization should distinguish Fast mode")
         expect(!modelUsageUsesReferencePricing("gpt-5.6-luna"), "known GPT-5.6 models should not use reference pricing")
         expect(modelUsageUsesReferencePricing("gpt-5.3-codex-spark"), "Codex Spark should not inherit GPT-5.3 Codex pricing")
+        expect(modelUsageUsesReferencePricing("gpt-reserve"), "gpt-reserve should retain reference pricing")
+        expect(modelUsageUsesReferencePricing("codex-auto-review"), "codex-auto-review should retain reference pricing")
         expect(modelUsageUsesReferencePricing("future-model"), "unknown models should retain reference pricing")
+
+        // Claude 5m vs 1h cache writes, Fast mode, Haiku 5.5 >100K long context, and generation precedence
+        let opus55 = modelTokenPrice(for: "claude-opus-5-5")
+        let opus46 = modelTokenPrice(for: "claude-opus-4-6")
+        let opus41 = modelTokenPrice(for: "claude-opus-4-1")
+        let haiku55 = modelTokenPrice(for: "claude-haiku-5-5")
+        let claudeWriteSplit = TokenBreakdown(
+            inputTokens: 100_000,
+            cachedInputTokens: 40_000,
+            cacheWriteInputTokens: 30_000,
+            cacheWrite1hInputTokens: 20_000,
+            outputTokens: 10_000,
+            reasoningOutputTokens: 0,
+            totalTokens: 110_000
+        )
+        // Opus 5.5: 30k*4 + 40k*0.2 + 10k*5 + 20k*8 + 10k*20 = (120+8+50+160+200)/1000 = 0.538
+        expect(!opus55.usesReferencePricing && nearlyEqual(estimatedCostUSD(tokens: claudeWriteSplit, price: opus55), 0.538),
+               "Claude Opus 5.5 should price 5m (1.25x) and 1h (2.0x) cache writes distinctly")
+        expect(nearlyEqual(estimatedCostUSD(tokens: claudeWriteSplit, price: opus55, serviceTier: "fast"), 1.076),
+               "Claude Opus 5.5 fast mode should double all token rates including 1h cache writes")
+        expect(opus46.model == "claude-opus-4-8" && !opus46.usesReferencePricing && nearlyEqual(opus46.inputPerMillion, 5),
+               "Claude Opus 4.6 must resolve to $5/$25 tier rather than legacy Opus 4")
+        expect(opus41.model == "claude-opus-4-1" && !opus41.usesReferencePricing && nearlyEqual(opus41.inputPerMillion, 15),
+               "Claude Opus 4.1 must preserve $15/$75 legacy tier")
+        let haikuLongSplit = TokenBreakdown(
+            inputTokens: 120_000,
+            cachedInputTokens: 40_000,
+            cacheWriteInputTokens: 30_000,
+            cacheWrite1hInputTokens: 20_000,
+            outputTokens: 10_000,
+            reasoningOutputTokens: 0,
+            totalTokens: 130_000
+        )
+        // Haiku 5.5 (>100k => 5x): (50k*0.1 + 40k*0.01 + 10k*0.125 + 20k*0.2 + 10k*0.5) * 5 / 1M = 15.65 * 5 / 1000 = 0.07825
+        expect(!haiku55.usesReferencePricing && nearlyEqual(estimatedCostUSD(tokens: haikuLongSplit, price: haiku55), 0.07825),
+               "Claude Haiku 5.5 >100K long context should apply 5x multiplier across 5m/1h cache writes and output")
+        expect(modelUsageUsesReferencePricing("claude-opus-9-0"),
+               "uncataloged future Claude generation should fall back to family reference pricing")
+
+        // Backward-compatible TokenBreakdown decode without cacheWrite1hInputTokens
+        let legacyJSON = #"{"inputTokens":100,"cachedInputTokens":40,"cacheWriteInputTokens":10,"outputTokens":20,"reasoningOutputTokens":0,"totalTokens":120}"#
+        if let decoded = try? JSONDecoder().decode(TokenBreakdown.self, from: Data(legacyJSON.utf8)) {
+            expect(decoded.cacheWriteInputTokens == 10 && decoded.cacheWrite1hInputTokens == 0,
+                   "legacy TokenBreakdown JSON without cacheWrite1hInputTokens should decode with 0")
+        } else {
+            failures.append("legacy TokenBreakdown JSON failed to decode")
+        }
 
         if failures.isEmpty {
             print("model pricing self-test passed")
@@ -4003,8 +4586,12 @@ final class AppSettings: ObservableObject {
     private static let keepMainWindowOnTopKey = "codexU.keepMainWindowOnTop"
     private static let keepRunningWhenMainWindowClosedKey = "codexU.keepRunningWhenMainWindowClosed"
     private static let visibleRuntimeScopesKey = "codexU.visibleRuntimeScopes"
+    private static let selectedRuntimeViewScopeKey = "codexU.selectedRuntimeViewScope"
+    private static let runtimeMembershipTierOverridesKey = "codexU.runtimeMembershipTierOverrides"
     private static let automaticUpdateChecksEnabledKey = "codexU.update.autoCheckEnabled"
     private static let skippedUpdateVersionKey = "codexU.update.skippedVersion"
+    private static let lastPromptedUpdateVersionKey = "codexU.update.lastPromptedVersion"
+    private static let updateSnoozedUntilKey = "codexU.update.snoozedUntil"
     private static let paletteIDKey = "codexU.paletteID"
 
     private let defaults: UserDefaults
@@ -4032,6 +4619,33 @@ final class AppSettings: ObservableObject {
     @Published var usageTrendWindow: UsageTrendWindow {
         didSet {
             usageTrendWindow.persist(defaults: defaults)
+        }
+    }
+
+    @Published var codexDefaultLaunchMode: CodexLaunchMode {
+        didSet {
+            codexDefaultLaunchMode.persist(for: .codex, defaults: defaults)
+        }
+    }
+
+    @Published var antigravityDefaultLaunchMode: CodexLaunchMode {
+        didSet {
+            antigravityDefaultLaunchMode.persist(for: .antigravity, defaults: defaults)
+        }
+    }
+
+    func defaultLaunchMode(for client: CodexReaderClient) -> CodexLaunchMode {
+        switch client {
+        case .codex:
+            return codexDefaultLaunchMode
+        case .antigravity:
+            return antigravityDefaultLaunchMode
+        }
+    }
+
+    @Published var taskBoardViewMode: TaskBoardViewMode {
+        didSet {
+            taskBoardViewMode.persist(defaults: defaults)
         }
     }
 
@@ -4066,11 +4680,31 @@ final class AppSettings: ObservableObject {
         }
     }
 
-    @Published private(set) var visibleRuntimeScopes: [RuntimeScope] {
+    private(set) var lastPromptedUpdateVersion: String? {
         didSet {
-            defaults.set(visibleRuntimeScopes.map(\.runtimeId), forKey: Self.visibleRuntimeScopesKey)
+            if let lastPromptedUpdateVersion {
+                defaults.set(lastPromptedUpdateVersion, forKey: Self.lastPromptedUpdateVersionKey)
+            } else {
+                defaults.removeObject(forKey: Self.lastPromptedUpdateVersionKey)
+            }
         }
     }
+
+    private(set) var updateSnoozedUntil: Date? {
+        didSet {
+            if let updateSnoozedUntil {
+                defaults.set(updateSnoozedUntil.timeIntervalSince1970, forKey: Self.updateSnoozedUntilKey)
+            } else {
+                defaults.removeObject(forKey: Self.updateSnoozedUntilKey)
+            }
+        }
+    }
+
+    @Published private(set) var detectedRuntimeScopes: [RuntimeScope]
+    @Published private(set) var visibleRuntimeScopes: [RuntimeScope]
+    @Published private(set) var isAutoDetectingRuntimes: Bool
+    @Published private(set) var selectedRuntimeViewScope: RuntimeViewScope
+    @Published private(set) var runtimeMembershipTierOverrides: [RuntimeScope: RuntimeMembershipTierOption]
 
     @Published private(set) var statusItemPreferences: StatusItemPreferences
     @Published private(set) var globalShortcut: GlobalShortcut?
@@ -4078,7 +4712,11 @@ final class AppSettings: ObservableObject {
     var globalShortcutRegistration: ((GlobalShortcut) -> Result<Void, GlobalShortcutRegistrationFailure>)?
     var globalShortcutUnregistration: (() -> Result<Void, GlobalShortcutRegistrationFailure>)?
 
-    init(defaults: UserDefaults = .standard, paletteCatalog: PaletteCatalog = .loadFromMainBundle()) {
+    init(
+        defaults: UserDefaults = .standard,
+        paletteCatalog: PaletteCatalog = .loadFromMainBundle(),
+        detectedRuntimeScopes: [RuntimeScope]? = nil
+    ) {
         self.defaults = defaults
         self.paletteCatalog = paletteCatalog
         let storedPaletteID = defaults.string(forKey: Self.paletteIDKey)
@@ -4094,6 +4732,9 @@ final class AppSettings: ObservableObject {
         themeMode = WidgetThemeMode.storedOrAutomatic(defaults: defaults)
         particleAnimationMode = ParticleAnimationMode.storedOrDefault(defaults: defaults)
         usageTrendWindow = UsageTrendWindow.storedOrDefault(defaults: defaults)
+        codexDefaultLaunchMode = CodexLaunchMode.storedOrDefault(for: .codex, defaults: defaults)
+        antigravityDefaultLaunchMode = CodexLaunchMode.storedOrDefault(for: .antigravity, defaults: defaults)
+        taskBoardViewMode = TaskBoardViewMode.storedOrDefault(defaults: defaults)
         keepMainWindowOnTop = defaults.bool(forKey: Self.keepMainWindowOnTopKey)
         if defaults.object(forKey: Self.keepRunningWhenMainWindowClosedKey) == nil {
             keepRunningWhenMainWindowClosed = true
@@ -4106,7 +4747,32 @@ final class AppSettings: ObservableObject {
             automaticUpdateChecksEnabled = defaults.bool(forKey: Self.automaticUpdateChecksEnabledKey)
         }
         skippedUpdateVersion = defaults.string(forKey: Self.skippedUpdateVersionKey)
-        visibleRuntimeScopes = Self.storedVisibleRuntimeScopes(defaults: defaults)
+        lastPromptedUpdateVersion = defaults.string(forKey: Self.lastPromptedUpdateVersionKey)
+        if defaults.object(forKey: Self.updateSnoozedUntilKey) != nil {
+            let timestamp = defaults.double(forKey: Self.updateSnoozedUntilKey)
+            updateSnoozedUntil = timestamp.isFinite && timestamp > 0 ? Date(timeIntervalSince1970: timestamp) : nil
+        } else {
+            updateSnoozedUntil = nil
+        }
+        let resolvedDetected = Self.orderedRuntimeScopes(Set(detectedRuntimeScopes ?? RuntimeAvailabilityDetector.detect()))
+        self.detectedRuntimeScopes = resolvedDetected
+        let initialVisibleScopes: [RuntimeScope]
+        if let customVisible = Self.storedCustomVisibleRuntimeScopes(defaults: defaults) {
+            isAutoDetectingRuntimes = false
+            initialVisibleScopes = customVisible
+        } else {
+            isAutoDetectingRuntimes = true
+            initialVisibleScopes = RuntimeAvailabilityDetector.effectiveScopes(from: resolvedDetected)
+        }
+        visibleRuntimeScopes = initialVisibleScopes
+        let storedView = defaults.string(forKey: Self.selectedRuntimeViewScopeKey)
+            .flatMap(RuntimeViewScope.storedIdentifier)
+        selectedRuntimeViewScope = RuntimeViewScope.resolved(
+            preferred: storedView ?? .all,
+            visibleScopes: initialVisibleScopes,
+            defaultWhenMultiRuntime: .all
+        )
+        runtimeMembershipTierOverrides = Self.storedRuntimeMembershipTierOverrides(defaults: defaults)
         statusItemPreferences = StatusItemPreferencesStore.load(defaults: defaults)
         let storedShortcut = GlobalShortcut.load(defaults: defaults)
         if let storedShortcut, storedShortcut.validationError != nil {
@@ -4140,28 +4806,123 @@ final class AppSettings: ObservableObject {
 
     @discardableResult
     func setRuntime(_ scope: RuntimeScope, visible: Bool) -> Bool {
+        let next: [RuntimeScope]
         if visible {
-            visibleRuntimeScopes = Self.orderedRuntimeScopes(Set(visibleRuntimeScopes + [scope]))
-            return true
+            next = Self.orderedRuntimeScopes(Set(visibleRuntimeScopes + [scope]))
+        } else {
+            guard visibleRuntimeScopes.count > 1 else {
+                return false
+            }
+            next = visibleRuntimeScopes.filter { $0 != scope }
         }
-        guard visibleRuntimeScopes.count > 1 else {
-            return false
-        }
-        visibleRuntimeScopes = visibleRuntimeScopes.filter { $0 != scope }
+        isAutoDetectingRuntimes = false
+        visibleRuntimeScopes = next
+        defaults.set(next.map(\.runtimeId), forKey: Self.visibleRuntimeScopesKey)
+        reconcileSelectedRuntimeViewScope()
         return true
     }
 
-    private static func storedVisibleRuntimeScopes(defaults: UserDefaults) -> [RuntimeScope] {
+    func refreshDetectedRuntimeScopes(_ detected: [RuntimeScope]) {
+        let orderedDetected = Self.orderedRuntimeScopes(Set(detected))
+        if detectedRuntimeScopes != orderedDetected {
+            detectedRuntimeScopes = orderedDetected
+        }
+        guard isAutoDetectingRuntimes else { return }
+        let next = RuntimeAvailabilityDetector.effectiveScopes(from: orderedDetected)
+        guard next != visibleRuntimeScopes else { return }
+        visibleRuntimeScopes = next
+        reconcileSelectedRuntimeViewScope()
+    }
+
+    func resetVisibleRuntimesToAutoDetect() {
+        defaults.removeObject(forKey: Self.visibleRuntimeScopesKey)
+        isAutoDetectingRuntimes = true
+        visibleRuntimeScopes = RuntimeAvailabilityDetector.effectiveScopes(from: detectedRuntimeScopes)
+        reconcileSelectedRuntimeViewScope()
+    }
+
+    func persistSelectedRuntimeViewScope(_ scope: RuntimeViewScope) {
+        let resolved = RuntimeViewScope.resolved(
+            preferred: scope,
+            visibleScopes: visibleRuntimeScopes,
+            defaultWhenMultiRuntime: .all
+        )
+        selectedRuntimeViewScope = resolved
+        defaults.set(resolved.persistedIdentifier, forKey: Self.selectedRuntimeViewScopeKey)
+    }
+
+    private func reconcileSelectedRuntimeViewScope() {
+        let storedView = defaults.string(forKey: Self.selectedRuntimeViewScopeKey)
+            .flatMap(RuntimeViewScope.storedIdentifier)
+        selectedRuntimeViewScope = RuntimeViewScope.resolved(
+            preferred: storedView ?? .all,
+            visibleScopes: visibleRuntimeScopes,
+            defaultWhenMultiRuntime: .all
+        )
+    }
+
+    private static func storedCustomVisibleRuntimeScopes(defaults: UserDefaults) -> [RuntimeScope]? {
         guard let identifiers = defaults.array(forKey: visibleRuntimeScopesKey) as? [String] else {
-            return RuntimeScope.allCases
+            return nil
         }
         let scopes = identifiers.compactMap(RuntimeScope.storedIdentifier)
         let ordered = orderedRuntimeScopes(Set(scopes))
-        return ordered.isEmpty ? RuntimeScope.allCases : ordered
+        return ordered.isEmpty ? nil : ordered
     }
 
     private static func orderedRuntimeScopes(_ scopes: Set<RuntimeScope>) -> [RuntimeScope] {
         RuntimeScope.allCases.filter { scopes.contains($0) }
+    }
+
+    func membershipTierOverride(for scope: RuntimeScope) -> RuntimeMembershipTierOption? {
+        runtimeMembershipTierOverrides[scope]
+    }
+
+    func setMembershipTierOverride(_ option: RuntimeMembershipTierOption?, for scope: RuntimeScope) {
+        var next = runtimeMembershipTierOverrides
+        if let option, option.scope == scope {
+            next[scope] = option
+        } else {
+            next.removeValue(forKey: scope)
+        }
+        guard next != runtimeMembershipTierOverrides else { return }
+        runtimeMembershipTierOverrides = next
+        if next.isEmpty {
+            defaults.removeObject(forKey: Self.runtimeMembershipTierOverridesKey)
+        } else {
+            let encoded = Dictionary(uniqueKeysWithValues: next.map { ($0.key.runtimeId, $0.value.rawValue) })
+            defaults.set(encoded, forKey: Self.runtimeMembershipTierOverridesKey)
+        }
+    }
+
+    func resolvedMembershipTier(
+        for scope: RuntimeScope,
+        runtimeSnapshot: RuntimeUsageSnapshot?
+    ) -> ResolvedRuntimeMembershipTier {
+        RuntimeMembershipTierResolver.resolve(
+            scope: scope,
+            runtimeSnapshot: runtimeSnapshot,
+            manualOverride: membershipTierOverride(for: scope),
+            language: language
+        )
+    }
+
+    private static func storedRuntimeMembershipTierOverrides(
+        defaults: UserDefaults
+    ) -> [RuntimeScope: RuntimeMembershipTierOption] {
+        guard let rawMap = defaults.dictionary(forKey: runtimeMembershipTierOverridesKey) as? [String: String] else {
+            return [:]
+        }
+        var result: [RuntimeScope: RuntimeMembershipTierOption] = [:]
+        for (rawScope, rawOption) in rawMap {
+            guard let scope = RuntimeScope.storedIdentifier(rawScope),
+                  let option = RuntimeMembershipTierOption(rawValue: rawOption),
+                  option.scope == scope else {
+                continue
+            }
+            result[scope] = option
+        }
+        return result
     }
 
     @discardableResult
@@ -4249,6 +5010,13 @@ final class AppSettings: ObservableObject {
 
     func skipUpdateVersion(_ version: String) {
         skippedUpdateVersion = version
+        lastPromptedUpdateVersion = version
+        updateSnoozedUntil = nil
+    }
+
+    func recordUpdatePromptSnooze(version: String, until: Date) {
+        lastPromptedUpdateVersion = version
+        updateSnoozedUntil = until
     }
 
     func clearSkippedUpdateVersion() {
@@ -4269,21 +5037,30 @@ enum DashboardTab: String, CaseIterable, Equatable, Identifiable {
 
 final class WindowPresentationState: ObservableObject {
     @Published var isPinnedToFront = false
+    @Published var isFullScreen = false
 }
 
 struct UsageWidgetView: View {
     @ObservedObject var store: UsageStore
     @ObservedObject var settings: AppSettings
     @ObservedObject var updateStore: AppUpdateStore
+    @ObservedObject var readerStore: CodexReaderStore
+    @ObservedObject var windowState: WindowPresentationState
+    let onOpenSettings: () -> Void
+    let onOpenPaletteLibrary: () -> Void
+    let onOpenReaderGallery: () -> Void
+    let onToggleFullScreen: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var selectedDashboardTab: DashboardTab = .tasks
     @State private var focusedThreadID: String?
+    @State private var selectedPulseComboID: String?
+    @State private var focusedInferenceComboID: String?
+    @State private var inspectingSecondaryQuotaGroup = false
 
     static let widgetDefaultWidth: CGFloat = 820
     static let widgetMinWidth: CGFloat = 820
-    static let widgetMaxWidth: CGFloat = 1280
     static let widgetDefaultHeight: CGFloat = 720
     static let widgetMinHeight: CGFloat = 620
     static let windowCornerRadius: CGFloat = 18
@@ -4292,7 +5069,8 @@ struct UsageWidgetView: View {
     private var language: WidgetLanguage { settings.language }
     private var themeMode: WidgetThemeMode { settings.themeMode }
     private var selectedQuotaIsStale: Bool {
-        store.runtimeSnapshot(for: store.selectedRuntimeScope)?.status == .stale
+        guard !store.selectedViewScope.isAll else { return false }
+        return store.runtimeSnapshot(for: store.selectedRuntimeScope)?.status == .stale
             || store.homeStatus(kind: .quota).phase == .cached
     }
     private var effectiveColorScheme: ColorScheme {
@@ -4302,13 +5080,13 @@ struct UsageWidgetView: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             windowSurface
-                .ignoresSafeArea(.container, edges: [.top, .bottom])
+                .ignoresSafeArea()
                 .accessibilityHidden(true)
             widgetContent
         }
         .frame(
             minWidth: Self.widgetMinWidth,
-            maxWidth: Self.widgetMaxWidth,
+            maxWidth: .infinity,
             minHeight: Self.widgetMinHeight,
             maxHeight: .infinity,
             alignment: .topLeading
@@ -4331,6 +5109,9 @@ struct UsageWidgetView: View {
         .onChange(of: selectedDashboardTab) { tab in
             store.setTaskBoardSelected(tab == .tasks)
         }
+        .onChange(of: store.selectedViewScope) { _ in
+            inspectingSecondaryQuotaGroup = false
+        }
         .onChange(of: store.taskFocusRequest) { request in
             guard let request else { return }
             selectedDashboardTab = .tasks
@@ -4342,16 +5123,28 @@ struct UsageWidgetView: View {
                 }
             }
         }
+        .onChange(of: store.inferenceFocusRequest) { request in
+            guard let request else { return }
+            selectedDashboardTab = .inference
+            if let comboID = request.comboID, !comboID.isEmpty {
+                focusedInferenceComboID = comboID
+            }
+        }
     }
 
     @ViewBuilder
     private var windowSurface: some View {
-        staticWindowSurface(
-            fill: FixedVisualPalette.windowScrim(
-                effectiveColorScheme,
-                reduceTransparency: reduceTransparency
+        if windowState.isFullScreen {
+            Rectangle()
+                .fill(FixedVisualPalette.fullScreenWindowBackground(effectiveColorScheme))
+        } else {
+            staticWindowSurface(
+                fill: FixedVisualPalette.windowScrim(
+                    effectiveColorScheme,
+                    reduceTransparency: reduceTransparency
+                )
             )
-        )
+        }
     }
 
     private func staticWindowSurface(fill: Color) -> some View {
@@ -4371,18 +5164,69 @@ struct UsageWidgetView: View {
 
     private var widgetContent: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if windowState.isFullScreen {
+                fullScreenHeaderBar
+            }
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 12) {
                     usageOverviewSection
+                    if isInferenceSupported, let pulse = inferencePulseSummary {
+                        InferencePulseStrip(
+                            summary: pulse,
+                            showsCodexScopeChip: store.selectedViewScope.isAll && store.visibleRuntimeScopes.count > 1,
+                            isManualSelection: selectedPulseComboID != nil,
+                            language: language,
+                            visualEnergyMode: store.visualEnergyMode,
+                            onSelectCombo: { comboID in
+                                selectedPulseComboID = comboID
+                            },
+                            onOpenInference: { comboID in
+                                focusedInferenceComboID = comboID
+                                selectedDashboardTab = .inference
+                            }
+                        )
+                    }
+                    if shouldShowEnvironmentChecklist && !environmentDiagnostics.isEmpty {
+                        environmentChecklistSection
+                    }
                     dashboardTabsSection
                 }
                 .padding(.bottom, 2)
             }
             footer
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
+        .padding(.horizontal, windowState.isFullScreen ? 24 : 16)
+        .padding(.top, windowState.isFullScreen ? 14 : 12)
         .padding(.bottom, 14)
+    }
+
+    private var fullScreenHeaderBar: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 7) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 20, height: 20)
+                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .accessibilityHidden(true)
+                Text("codexU")
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.primary)
+            }
+            Spacer(minLength: 10)
+            MainToolbarControls(
+                store: store,
+                settings: settings,
+                readerStore: readerStore,
+                showsFullScreenToggle: true,
+                isFullScreen: true,
+                onToggleFullScreen: onToggleFullScreen,
+                onOpenSettings: onOpenSettings,
+                onOpenPaletteLibrary: onOpenPaletteLibrary,
+                onOpenReaderGallery: onOpenReaderGallery
+            )
+        }
+        .frame(minHeight: 30, maxHeight: 30, alignment: .center)
     }
 
     private var environmentChecklistSection: some View {
@@ -4429,70 +5273,238 @@ struct UsageWidgetView: View {
             )
     }
 
-    private var usageOverviewSection: some View {
-        HStack(alignment: .top, spacing: 14) {
-            LeadershipCommandRadiusButton(
-                snapshot: store.multiRuntimeSnapshot.leadership,
-                language: language,
-                visualEnergyMode: store.visualEnergyMode
-            ) {
-                selectedDashboardTab = .leadership
-            }
-            .frame(width: 154)
-
-            VStack(spacing: 8) {
-                DualQuotaRing(
-                    fiveHourQuota: snapshot.fiveHourQuota,
-                    sevenDayQuota: snapshot.sevenDayQuota,
-                    monthlyQuota: snapshot.monthlyQuota,
-                    quotaReadSucceeded: snapshot.quotaReadSucceeded,
-                    quotaIsStale: selectedQuotaIsStale,
-                    language: language,
-                    visualEnergyMode: store.visualEnergyMode,
-                    animationMode: settings.particleAnimationMode
-                )
-                .frame(width: 145, height: 145)
-
-                QuotaResetCompactSummary(
-                    sevenDayQuota: snapshot.sevenDayQuota,
-                    resetCredits: snapshot.credits?.resetCredits,
-                    resetCreditDetails: snapshot.credits?.resetCreditDetails,
-                    language: language
-                )
-                .frame(width: 154)
-            }
-            .zIndex(1)
-
-            VStack(alignment: .leading, spacing: 13) {
-                HStack(spacing: 12) {
-                    DetailedTokenMetricCard(
-                        title: language.text("今日", "Today"),
-                        systemName: "sun.max.fill",
-                        usage: snapshot.local?.isTodayPending == true ? nil : snapshot.local?.detailedUsage?.today,
-                        fallbackTokens: snapshot.local?.isTodayPending == true ? nil : snapshot.local?.todayTokens,
-                        pendingLabel: snapshot.local?.isTodayPending == true ? language.text("今日同步中", "Syncing") : nil,
-                        language: language
-                    )
-                    DetailedTokenMetricCard(
-                        title: language.text("近 7 天", "Last 7 days"),
-                        systemName: "calendar",
-                        usage: snapshot.local?.detailedUsage?.sevenDay,
-                        fallbackTokens: snapshot.local?.sevenDayTokens,
-                        language: language
-                    )
-                    DetailedTokenMetricCard(
-                        title: language.text("累计", "Lifetime"),
-                        systemName: "sum",
-                        usage: snapshot.local?.detailedUsage?.lifetime,
-                        fallbackTokens: snapshot.local?.lifetimeTokens,
-                        language: language
-                    )
-                }
-
-                WoolProgressCard(usage: snapshot.local?.detailedUsage?.month, language: language)
-            }
-            .frame(maxWidth: .infinity)
+    private var activeAntigravitySecondaryGroup: QuotaGroupSnapshot? {
+        guard store.selectedViewScope == .antigravity,
+              let groups = snapshot.quotaGroups, groups.count > 1 else {
+            return nil
         }
+        return groups.first(where: { !$0.isPrimary }) ?? groups.dropFirst().first
+    }
+
+    private var isInspectingSecondaryGroup: Bool {
+        inspectingSecondaryQuotaGroup && activeAntigravitySecondaryGroup != nil
+    }
+
+    private var isInferenceSupported: Bool {
+        switch store.selectedViewScope {
+        case .codex:
+            return true
+        case .claudeCode, .antigravity:
+            return false
+        case .all:
+            return store.visibleRuntimeScopes.contains(.codex)
+        }
+    }
+
+    private var inferencePulseSummary: InferencePulseSummary? {
+        guard isInferenceSupported else { return nil }
+        return InferencePulseBuilder.build(
+            history: snapshot.local?.inferencePerformance,
+            preferredComboID: selectedPulseComboID,
+            isTodayPending: snapshot.local?.isTodayPending == true
+        )
+    }
+
+    @ViewBuilder
+    private var allModeMonthEstimatePill: some View {
+        if store.selectedViewScope.isAll,
+           let monthUsage = snapshot.local?.detailedUsage?.month,
+           monthUsage.estimatedCostUSD > 0 {
+            let prefix = monthUsage.usesReferencePricing ? "≈" : ""
+            let amountText = "\(prefix)\(formatUSD(monthUsage.estimatedCostUSD))"
+            let projectionHelp: String = {
+                var lines = [
+                    language.text(
+                        "本月三端累计（自然月）：\(amountText)",
+                        "All runtimes MTD (calendar month): \(amountText)"
+                    )
+                ]
+                if let projection = WoolProgressScale.monthProjection(
+                    monthCostUSD: monthUsage.estimatedCostUSD,
+                    dayBuckets: snapshot.local?.usageTrend?.dayBuckets,
+                    now: snapshot.refreshedAt
+                ) {
+                    lines.append(language.text(
+                        "月末预计：\(formatUSD(projection.projectedMonthCostUSD))",
+                        "Projected month-end: \(formatUSD(projection.projectedMonthCostUSD))"
+                    ))
+                }
+                lines.append(language.text(
+                    "口径：按各模型官方 API 单价估算，仅统计本机记录，不代表实际账单",
+                    "Basis: official API rates on local records only, not an actual bill"
+                ))
+                return lines.joined(separator: "\n")
+            }()
+            Text(language.text("本月 \(amountText)", "MTD \(amountText)"))
+                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .padding(.horizontal, 6.5)
+                .frame(height: 19)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(FixedVisualPalette.controlFill(effectiveColorScheme))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(FixedVisualPalette.controlStroke(effectiveColorScheme), lineWidth: 0.7)
+                        )
+                )
+                .help(projectionHelp)
+        }
+    }
+
+    private var usageOverviewSection: some View {
+        Group {
+            if store.selectedViewScope.isAll {
+                HStack(alignment: .top, spacing: 14) {
+                    LeadershipCommandRadiusButton(
+                        snapshot: store.multiRuntimeSnapshot.leadership,
+                        language: language,
+                        visualEnergyMode: store.visualEnergyMode
+                    ) {
+                        selectedDashboardTab = .leadership
+                    }
+                    .frame(width: 154)
+
+                    VStack(alignment: .leading, spacing: overviewColumnVerticalSpacing) {
+                        AllRuntimeQuotaRingsRow(
+                            rows: store.aggregateQuotaSummary.rows,
+                            language: language,
+                            visualEnergyMode: store.visualEnergyMode,
+                            particleAnimationMode: settings.particleAnimationMode,
+                            resolvedTier: { scope in
+                                settings.resolvedMembershipTier(
+                                    for: scope,
+                                    runtimeSnapshot: store.runtimeSnapshot(for: scope)
+                                )
+                            },
+                            onSelectRuntime: { scope in
+                                store.selectViewScope(RuntimeViewScope(scope))
+                            }
+                        )
+
+                        HStack(spacing: 10) {
+                            DetailedTokenMetricCard(
+                                title: language.text("今日", "Today"),
+                                systemName: "sun.max.fill",
+                                usage: snapshot.local?.isTodayPending == true ? nil : snapshot.local?.detailedUsage?.today,
+                                fallbackTokens: snapshot.local?.isTodayPending == true ? nil : snapshot.local?.todayTokens,
+                                pendingLabel: snapshot.local?.isTodayPending == true ? language.text("今日同步中", "Syncing") : nil,
+                                breakdownHelp: store.runtimeTokenBreakdownHelp(for: .today, language: language),
+                                compactInlineBar: true,
+                                language: language
+                            )
+                            DetailedTokenMetricCard(
+                                title: language.text("近 7 天", "Last 7 days"),
+                                systemName: "calendar",
+                                usage: snapshot.local?.detailedUsage?.sevenDay,
+                                fallbackTokens: snapshot.local?.sevenDayTokens,
+                                breakdownHelp: store.runtimeTokenBreakdownHelp(for: .sevenDay, language: language),
+                                compactInlineBar: true,
+                                language: language
+                            )
+                            DetailedTokenMetricCard(
+                                title: language.text("累计", "Lifetime"),
+                                systemName: "sum",
+                                usage: snapshot.local?.detailedUsage?.lifetime,
+                                fallbackTokens: snapshot.local?.lifetimeTokens,
+                                breakdownHelp: store.runtimeTokenBreakdownHelp(for: .lifetime, language: language),
+                                compactInlineBar: true,
+                                language: language
+                            )
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            } else {
+                let inspectingSecondary = isInspectingSecondaryGroup
+                let ringFiveHour = inspectingSecondary ? activeAntigravitySecondaryGroup?.fiveHourQuota : snapshot.fiveHourQuota
+                let ringSevenDay = inspectingSecondary ? activeAntigravitySecondaryGroup?.sevenDayQuota : snapshot.sevenDayQuota
+                let ringTitle: String? = inspectingSecondary ? language.text("用量 · 3P", "Usage · 3P") : nil
+
+                HStack(alignment: .top, spacing: 14) {
+                    LeadershipCommandRadiusButton(
+                        snapshot: store.multiRuntimeSnapshot.leadership,
+                        language: language,
+                        visualEnergyMode: store.visualEnergyMode
+                    ) {
+                        selectedDashboardTab = .leadership
+                    }
+                    .frame(width: 154)
+
+                    VStack(spacing: overviewColumnVerticalSpacing) {
+                        DualQuotaRing(
+                            fiveHourQuota: ringFiveHour,
+                            sevenDayQuota: ringSevenDay,
+                            monthlyQuota: inspectingSecondary ? nil : snapshot.monthlyQuota,
+                            quotaReadSucceeded: snapshot.quotaReadSucceeded,
+                            quotaIsStale: selectedQuotaIsStale,
+                            title: ringTitle,
+                            language: language,
+                            visualEnergyMode: store.visualEnergyMode,
+                            animationMode: settings.particleAnimationMode
+                        )
+                        .frame(width: overviewVisualCanvasHeight, height: overviewVisualCanvasHeight)
+
+                        QuotaResetCompactSummary(
+                            sevenDayQuota: ringSevenDay,
+                            resetCredits: snapshot.credits?.resetCredits,
+                            resetCreditDetails: snapshot.credits?.resetCreditDetails,
+                            runtimeScope: store.selectedRuntimeScope,
+                            quotaGroups: snapshot.quotaGroups,
+                            inspectingSecondaryGroup: inspectingSecondary,
+                            onToggleSecondaryGroup: {
+                                if activeAntigravitySecondaryGroup != nil {
+                                    inspectingSecondaryQuotaGroup.toggle()
+                                }
+                            },
+                            language: language
+                        )
+                        .frame(width: 154, height: overviewBottomBandHeight)
+                    }
+                    .zIndex(1)
+
+                    VStack(alignment: .leading, spacing: overviewColumnVerticalSpacing) {
+                        HStack(spacing: 12) {
+                            DetailedTokenMetricCard(
+                                title: language.text("今日", "Today"),
+                                systemName: "sun.max.fill",
+                                usage: snapshot.local?.isTodayPending == true ? nil : snapshot.local?.detailedUsage?.today,
+                                fallbackTokens: snapshot.local?.isTodayPending == true ? nil : snapshot.local?.todayTokens,
+                                pendingLabel: snapshot.local?.isTodayPending == true ? language.text("今日同步中", "Syncing") : nil,
+                                language: language
+                            )
+                            DetailedTokenMetricCard(
+                                title: language.text("近 7 天", "Last 7 days"),
+                                systemName: "calendar",
+                                usage: snapshot.local?.detailedUsage?.sevenDay,
+                                fallbackTokens: snapshot.local?.sevenDayTokens,
+                                language: language
+                            )
+                            DetailedTokenMetricCard(
+                                title: language.text("累计", "Lifetime"),
+                                systemName: "sum",
+                                usage: snapshot.local?.detailedUsage?.lifetime,
+                                fallbackTokens: snapshot.local?.lifetimeTokens,
+                                language: language
+                            )
+                        }
+
+                        WoolProgressCard(
+                            usage: snapshot.local?.detailedUsage?.month,
+                            runtimeScope: store.selectedRuntimeScope,
+                            account: snapshot.account,
+                            usageTrend: snapshot.local?.usageTrend,
+                            referenceDate: snapshot.refreshedAt,
+                            language: language
+                        )
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+        }
+        .frame(height: overviewContentHeight, alignment: .top)
         .padding(.horizontal, 16)
         .padding(.vertical, 16)
         .sectionBackground()
@@ -4501,15 +5513,22 @@ struct UsageWidgetView: View {
     private var dashboardTabsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 10) {
-                DashboardTabSwitch(selectedTab: selectedDashboardTab, language: language) { tab in
+                DashboardTabSwitch(
+                    selectedTab: selectedDashboardTab,
+                    inferenceAlertSeverity: isInferenceSupported ? inferencePulseSummary?.tabAlertSeverity : nil,
+                    language: language
+                ) { tab in
                     selectedDashboardTab = tab
                 }
                 Spacer(minLength: 10)
-                Text(dashboardSummary)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.78)
+                HStack(spacing: 6) {
+                    allModeMonthEstimatePill
+                    Text(dashboardSummary)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
+                }
             }
 
             dashboardTabContent
@@ -4520,7 +5539,9 @@ struct UsageWidgetView: View {
 
     @ViewBuilder
     private var dashboardTabContent: some View {
-        if selectedDashboardTab != .tasks && !historyDetailsReady {
+        if selectedDashboardTab != .tasks
+            && !(selectedDashboardTab == .inference && !isInferenceSupported)
+            && !historyDetailsReady {
             VStack(spacing: dashboardCardPadding) {
                 Image(systemName: "clock.arrow.circlepath")
                 Text(store.homeStatusText(kind: selectedDashboardTab == .leadership ? .leadership : .local, language: language))
@@ -4541,19 +5562,29 @@ struct UsageWidgetView: View {
         case .usage:
             UsageTrendPanel(
                 trend: snapshot.local?.usageTrend,
-                runtimeScope: store.selectedRuntimeScope,
+                viewScope: store.selectedViewScope,
+                runtimeTrends: store.runtimeComparisonTrends(),
+                dailyBreakdownProvider: { dayKey in
+                    store.runtimeDailyBreakdown(dayKey: dayKey)
+                },
                 language: language,
                 window: $settings.usageTrendWindow
             )
         case .inference:
             TodayInferencePerformanceCard(
                 history: snapshot.local?.inferencePerformance,
+                viewScope: store.selectedViewScope,
+                visibleScopes: store.visibleRuntimeScopes,
+                focusedComboID: focusedInferenceComboID,
                 language: language
             )
-            .frame(height: 368)
         case .projects:
             ProjectBoardPanel(
                 projectBoard: snapshot.local?.projectBoard,
+                viewScope: store.selectedViewScope,
+                breakdownHelpProvider: { project, timeframe in
+                    store.projectRuntimeBreakdownHelp(for: project, timeframe: timeframe, language: language)
+                },
                 language: language
             )
         case .skills:
@@ -4570,12 +5601,88 @@ struct UsageWidgetView: View {
         store.homeStatus(kind: selectedDashboardTab == .leadership ? .leadership : .local).hasDetails
     }
 
+    private var taskProjectBoardLayout: TaskProjectBoardLayout {
+        let sourceBoards: [TaskBoard]
+        if store.selectedViewScope.isAll {
+            let boards = store.visibleRuntimeScopes.compactMap { scope in
+                store.runtimeSnapshot(for: scope)?.snapshot.taskBoard
+            }
+            sourceBoards = boards.isEmpty ? (snapshot.taskBoard.map { [$0] } ?? []) : boards
+        } else {
+            sourceBoards = snapshot.taskBoard.map { [$0] } ?? []
+        }
+        return TaskProjectBoardBuilder.build(
+            from: sourceBoards,
+            columnCount: TaskProjectBoardBuilder.defaultColumnCount
+        )
+    }
+
     private var taskBoardContent: some View {
-        HStack(alignment: .top, spacing: 8) {
-            ForEach(taskBoardColumns) { column in
-                TaskBoardColumnView(
-                    column: column,
-                    runtimeScope: store.selectedRuntimeScope,
+        let projectLayout = taskProjectBoardLayout
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                TaskBoardViewModeControl(
+                    selection: $settings.taskBoardViewMode,
+                    language: language
+                )
+
+                if settings.taskBoardViewMode == .project && !projectLayout.isEmpty {
+                    HStack(spacing: 8) {
+                        Text(language.text(
+                            "\(projectLayout.projectCount) 个项目",
+                            "\(projectLayout.projectCount) projects"
+                        ))
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+
+                        taskToolbarStatDot(
+                            count: projectLayout.activeCount,
+                            label: language.text("活跃", "active"),
+                            color: FixedVisualPalette.statusWarning
+                        )
+                        taskToolbarStatDot(
+                            count: projectLayout.pendingCount,
+                            label: language.text("待继续", "pending"),
+                            color: FixedVisualPalette.statusNeutral
+                        )
+                        if projectLayout.doneCount > 0 {
+                            taskToolbarStatDot(
+                                count: projectLayout.doneCount,
+                                label: language.text("归档", "archived"),
+                                color: FixedVisualPalette.statusSuccess
+                            )
+                        }
+                        if projectLayout.scheduledCount > 0 {
+                            taskToolbarStatDot(
+                                count: projectLayout.scheduledCount,
+                                label: language.text("定时", "scheduled"),
+                                color: FixedVisualPalette.statusScheduled
+                            )
+                        }
+                    }
+                    .lineLimit(1)
+                }
+
+                Spacer(minLength: 6)
+
+                if settings.taskBoardViewMode == .project {
+                    Text(
+                        projectLayout.scheduledCount > 0
+                            ? language.text("按活跃度排序 · 定时置右首", "Sorted by activity · Scheduled top-right")
+                            : language.text("按活跃度排序", "Sorted by activity")
+                    )
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                }
+            }
+            .frame(height: 26, alignment: .center)
+
+            if settings.taskBoardViewMode == .project {
+                TaskProjectBoardView(
+                    layout: projectLayout,
+                    viewScope: store.selectedViewScope,
                     language: language,
                     focusedThreadID: focusedThreadID,
                     dataAvailable: snapshot.taskBoard != nil,
@@ -4584,8 +5691,36 @@ struct UsageWidgetView: View {
                         CodexSessionOpener.open(threadID: threadID)
                     }
                 )
-                    .frame(maxWidth: .infinity, alignment: .top)
+            } else {
+                HStack(alignment: .top, spacing: 8) {
+                    ForEach(taskBoardColumns) { column in
+                        TaskBoardColumnView(
+                            column: column,
+                            viewScope: store.selectedViewScope,
+                            language: language,
+                            focusedThreadID: focusedThreadID,
+                            dataAvailable: snapshot.taskBoard != nil,
+                            pendingLabel: store.homeStatusText(kind: .tasks, language: language),
+                            onOpenSession: { threadID in
+                                CodexSessionOpener.open(threadID: threadID)
+                            }
+                        )
+                            .frame(maxWidth: .infinity, alignment: .top)
+                    }
+                }
             }
+        }
+    }
+
+    private func taskToolbarStatDot(count: Int, label: String, color: Color) -> some View {
+        HStack(spacing: 3.5) {
+            Circle()
+                .fill(color)
+                .frame(width: 5.5, height: 5.5)
+            Text("\(count) \(label)")
+                .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -4611,15 +5746,26 @@ struct UsageWidgetView: View {
         let local = store.homeStatusText(kind: .local, language: language)
         let tasks = store.homeStatusText(kind: .tasks, language: language)
         let leadership = store.homeStatusText(kind: .leadership, language: language)
-        let sources = store.runtimeSnapshot(for: store.selectedRuntimeScope)
-        let sourceHelp = language.text(
-            "\n来源：官方额度接口 / 本机记录。读取未完成时可刷新重试。",
-            "\nSources: quota API / local records. Refresh to retry unavailable data."
-        )
+        let hasSources = store.selectedViewScope.isAll
+            ? !store.runtimeSnapshots.isEmpty
+            : (store.runtimeSnapshot(for: store.selectedRuntimeScope) != nil)
+        let sourceHelp: String
+        if store.selectedViewScope.isAll {
+            let names = store.visibleRuntimeScopes.map(\.displayName).joined(separator: " + ")
+            sourceHelp = language.text(
+                "\n范围：\(names)。数据来自各本机 Runtime 聚合，不上传云端。",
+                "\nScope: \(names). Aggregated locally across visible runtimes."
+            )
+        } else {
+            sourceHelp = language.text(
+                "\n来源：官方额度接口 / 本机记录。读取未完成时可刷新重试。",
+                "\nSources: quota API / local records. Refresh to retry unavailable data."
+            )
+        }
         return language.text(
             "额度：\(quota)\n本机统计：\(local)\n任务：\(tasks)\n领导力：\(leadership)",
             "Quota: \(quota)\nLocal usage: \(local)\nTasks: \(tasks)\nLeadership: \(leadership)"
-        ) + (sources == nil ? "" : sourceHelp)
+        ) + (hasSources ? sourceHelp : "")
     }
 
     private var taskBoardSummary: String {
@@ -4629,7 +5775,9 @@ struct UsageWidgetView: View {
     }
 
     private var dashboardSummary: String {
-        if selectedDashboardTab != .tasks && !historyDetailsReady {
+        if selectedDashboardTab != .tasks
+            && !(selectedDashboardTab == .inference && !isInferenceSupported)
+            && !historyDetailsReady {
             return store.homeStatusText(kind: selectedDashboardTab == .leadership ? .leadership : .local, language: language)
         }
         switch selectedDashboardTab {
@@ -4649,6 +5797,9 @@ struct UsageWidgetView: View {
             let quality = trend.sourceQuality == .approximate ? language.text("粗略统计", "Approx.") : language.text("精细统计", "Detailed")
             return language.text("\(trend.activeDayCount) 活跃日 · \(quality)", "\(trend.activeDayCount) active days · \(quality)")
         case .inference:
+            if !isInferenceSupported {
+                return language.text("暂不支持", "Unavailable")
+            }
             guard let history = snapshot.local?.inferencePerformance else {
                 return language.text("正在建立记录", "Building history")
             }
@@ -4656,7 +5807,10 @@ struct UsageWidgetView: View {
                 ?? history.sevenDays?.groups.count
                 ?? history.today?.groups.count
                 ?? 0
-            return language.text("\(groupCount) 组合 · 近 28 日", "\(groupCount) combinations · 28 days")
+            let suffix = (store.selectedViewScope.isAll && store.visibleRuntimeScopes.count > 1)
+                ? language.text(" · 仅含 Codex", " · Codex only")
+                : ""
+            return language.text("\(groupCount) 组合 · 近 28 日\(suffix)", "\(groupCount) combinations · 28 days\(suffix)")
         case .projects:
             let activeCount = snapshot.local?.projectBoard?.recentProjects.count ?? 0
             let totalCount = snapshot.local?.projectBoard?.allProjects.count ?? 0
@@ -4670,21 +5824,99 @@ struct UsageWidgetView: View {
 
     private var taskBoardColumns: [TaskColumn] {
         snapshot.taskBoard?.columns ?? [
-            TaskColumn(id: .active, title: localizedTaskColumnTitle(.active, runtimeScope: store.selectedRuntimeScope, language: language), count: 0, items: []),
-            TaskColumn(id: .pending, title: localizedTaskColumnTitle(.pending, runtimeScope: store.selectedRuntimeScope, language: language), count: 0, items: []),
-            TaskColumn(id: .scheduled, title: localizedTaskColumnTitle(.scheduled, runtimeScope: store.selectedRuntimeScope, language: language), count: 0, items: []),
-            TaskColumn(id: .done, title: localizedTaskColumnTitle(.done, runtimeScope: store.selectedRuntimeScope, language: language), count: 0, items: [])
+            TaskColumn(id: .active, title: localizedTaskColumnTitle(.active, viewScope: store.selectedViewScope, language: language), count: 0, items: []),
+            TaskColumn(id: .pending, title: localizedTaskColumnTitle(.pending, viewScope: store.selectedViewScope, language: language), count: 0, items: []),
+            TaskColumn(id: .scheduled, title: localizedTaskColumnTitle(.scheduled, viewScope: store.selectedViewScope, language: language), count: 0, items: []),
+            TaskColumn(id: .done, title: localizedTaskColumnTitle(.done, viewScope: store.selectedViewScope, language: language), count: 0, items: [])
         ]
     }
 
     private var shouldShowEnvironmentChecklist: Bool {
-        store.homeStatus(kind: .quota).phase == .unavailable
+        if store.selectedViewScope.isAll {
+            return store.homeStatus(kind: .quota).phase == .unavailable
+                && store.homeStatus(kind: .local).phase == .unavailable
+        }
+        return store.homeStatus(kind: .quota).phase == .unavailable
             || store.homeStatus(kind: .local).phase == .unavailable
+            || (store.selectedViewScope == .antigravity
+                && snapshot.account?.planType == "workspace_or_no_buckets")
     }
 
     private var environmentDiagnostics: [DiagnosticItem] {
+        if store.selectedViewScope.isAll {
+            guard store.homeStatus(kind: .quota).phase == .unavailable
+                    && store.homeStatus(kind: .local).phase == .unavailable else {
+                return []
+            }
+            return [
+                DiagnosticItem(
+                    id: "all-runtimes-unavailable",
+                    title: language.text("未检测到可用 Runtime 数据", "No available runtime data detected"),
+                    detail: language.text(
+                        "当前可见的 Runtime 均未返回额度或本机统计，可点击单个 Runtime 标签查看详细环境诊断，或在设置中调整展示范围。",
+                        "None of the visible runtimes returned quota or local usage data yet. Open an individual runtime tab for details or adjust visible runtimes in Settings."
+                    ),
+                    systemName: "exclamationmark.triangle.fill",
+                    tint: FixedVisualPalette.statusWarning
+                )
+            ]
+        }
         var items: [DiagnosticItem] = []
         let messages = snapshot.messages.joined(separator: "\n")
+
+        if store.selectedViewScope == .antigravity {
+            if snapshot.account?.planType == "workspace_or_no_buckets" {
+                items.append(DiagnosticItem(
+                    id: "antigravity-workspace-no-buckets",
+                    title: language.text("当前套餐无 5h/7d 独立配额桶", "No separate 5h/7d quota buckets"),
+                    detail: language.text(
+                        "Google Workspace 或无独立配额桶的套餐不提供 5h / 7d 百分比，本机 token 与任务统计正常运行。",
+                        "Google Workspace or plans without separate quota buckets do not expose 5h / 7d percentages; local token and task tracking continue normally."
+                    ),
+                    systemName: "info.circle.fill",
+                    tint: FixedVisualPalette.statusInfo
+                ))
+            } else if !snapshot.quotaReadSucceeded {
+                if messages.contains("未检测到 agy CLI") || (store.hasCheckedAntigravityCLI && store.antigravityCLIInfo == nil) {
+                    items.append(DiagnosticItem(
+                        id: "antigravity-cli-missing",
+                        title: language.text("未检测到 agy CLI", "agy CLI not found"),
+                        detail: language.text(
+                            "本机 token 与会话统计正常显示；安装 Antigravity 并启用 agy CLI 后可读取官方 5h / 7d 配额。",
+                            "Local token and session stats work normally; install Antigravity with the agy CLI to read official 5h / 7d quotas."
+                        ),
+                        systemName: "terminal",
+                        tint: FixedVisualPalette.statusWarning
+                    ))
+                } else {
+                    items.append(DiagnosticItem(
+                        id: "antigravity-quota-unavailable",
+                        title: language.text("Antigravity 额度暂不可用", "Antigravity quota unavailable"),
+                        detail: language.text(
+                            "agy usage --json 未返回有效额度，请确认已在 Antigravity 中登录或点击刷新重试。",
+                            "agy usage --json did not return valid quota data. Make sure you are signed in to Antigravity or refresh to retry."
+                        ),
+                        systemName: "exclamationmark.triangle.fill",
+                        tint: FixedVisualPalette.statusWarning
+                    ))
+                }
+            }
+
+            if store.homeStatus(kind: .local).phase == .unavailable {
+                items.append(DiagnosticItem(
+                    id: "antigravity-local-usage",
+                    title: language.text("暂无 Antigravity 本机用量记录", "No local Antigravity usage records yet"),
+                    detail: language.text(
+                        "在 Antigravity 中完成至少一次对话后，codexU 会自动聚合 ~/.gemini/antigravity 下的本机统计。",
+                        "After completing at least one conversation in Antigravity, codexU automatically aggregates local stats from ~/.gemini/antigravity."
+                    ),
+                    systemName: "doc.text.magnifyingglass",
+                    tint: FixedVisualPalette.statusInfo
+                ))
+            }
+
+            return items
+        }
 
         if store.selectedRuntimeScope == .claudeCode {
             if snapshot.fiveHourQuota == nil || snapshot.sevenDayQuota == nil {
@@ -4924,30 +6156,65 @@ struct HeaderActionButton: View {
     }
 }
 
-struct TitlebarToolbarView: View {
+struct MainToolbarControls: View {
     @ObservedObject var store: UsageStore
     @ObservedObject var settings: AppSettings
+    @ObservedObject var readerStore: CodexReaderStore
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.visualTokens) private var visualTokens
+    var showsFullScreenToggle = false
+    var isFullScreen = false
+    var onToggleFullScreen: (() -> Void)? = nil
     let onOpenSettings: () -> Void
+    let onOpenPaletteLibrary: () -> Void
+    let onOpenReaderGallery: () -> Void
 
     private var language: WidgetLanguage { settings.language }
-    private var themeMode: WidgetThemeMode { settings.themeMode }
     private var effectiveColorScheme: ColorScheme {
-        themeMode.preferredColorScheme ?? colorScheme
+        settings.themeMode.preferredColorScheme ?? colorScheme
     }
 
     var body: some View {
         HStack(spacing: 10) {
-            Spacer(minLength: 0)
             RuntimeSelector(
-                selected: store.selectedRuntimeScope,
-                scopes: settings.visibleRuntimeScopes,
-                language: language
+                selected: store.selectedViewScope,
+                scopes: RuntimeViewScope.availableScopes(for: settings.visibleRuntimeScopes),
+                language: language,
+                visualEnergyMode: store.visualEnergyMode,
+                particleAnimationMode: settings.particleAnimationMode,
+                resolvedTier: { scope in
+                    settings.resolvedMembershipTier(
+                        for: scope,
+                        runtimeSnapshot: store.runtimeSnapshot(for: scope)
+                    )
+                },
+                manualTierOverride: { scope in
+                    settings.membershipTierOverride(for: scope)
+                },
+                onSelectTierOverride: { scope, option in
+                    settings.setMembershipTierOverride(option, for: scope)
+                },
+                onOpenSettings: onOpenSettings
             ) { scope in
-                store.selectRuntime(scope)
+                store.selectViewScope(scope)
             }
 
             HStack(spacing: 2) {
+                CodexTitlebarLauncherButton(
+                    readerStore: readerStore,
+                    settings: settings,
+                    onOpenGallery: onOpenReaderGallery
+                )
+
+                HeaderActionButton(
+                    systemName: "paintpalette",
+                    hoverTint: visualTokens.accent.primary.color,
+                    help: language.text("配色图库：预览与切换主题配色", "Palette library: preview and switch themes"),
+                    accessibilityLabel: language.text("配色图库", "Palette library")
+                ) {
+                    onOpenPaletteLibrary()
+                }
+
                 HeaderActionButton(
                     systemName: store.isRefreshing ? "hourglass" : "arrow.clockwise",
                     help: language.text("刷新", "Refresh"),
@@ -4964,6 +6231,21 @@ struct TitlebarToolbarView: View {
                 ) {
                     onOpenSettings()
                 }
+
+                if showsFullScreenToggle, let onToggleFullScreen {
+                    let label = isFullScreen
+                        ? language.text("退出全屏 (⌃⌘F)", "Exit Full Screen (⌃⌘F)")
+                        : language.text("进入全屏 (⌃⌘F)", "Enter Full Screen (⌃⌘F)")
+                    HeaderActionButton(
+                        systemName: isFullScreen
+                            ? "arrow.down.right.and.arrow.up.left"
+                            : "arrow.up.left.and.arrow.down.right",
+                        help: label,
+                        accessibilityLabel: label
+                    ) {
+                        onToggleFullScreen()
+                    }
+                }
             }
             .padding(3)
             .background(
@@ -4973,6 +6255,35 @@ struct TitlebarToolbarView: View {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .strokeBorder(FixedVisualPalette.controlStroke(effectiveColorScheme), lineWidth: 0.8)
                     )
+            )
+        }
+    }
+}
+
+struct TitlebarToolbarView: View {
+    @ObservedObject var store: UsageStore
+    @ObservedObject var settings: AppSettings
+    @ObservedObject var readerStore: CodexReaderStore
+    @Environment(\.colorScheme) private var colorScheme
+    let onOpenSettings: () -> Void
+    let onOpenPaletteLibrary: () -> Void
+    let onOpenReaderGallery: () -> Void
+
+    private var themeMode: WidgetThemeMode { settings.themeMode }
+    private var effectiveColorScheme: ColorScheme {
+        themeMode.preferredColorScheme ?? colorScheme
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Spacer(minLength: 0)
+            MainToolbarControls(
+                store: store,
+                settings: settings,
+                readerStore: readerStore,
+                onOpenSettings: onOpenSettings,
+                onOpenPaletteLibrary: onOpenPaletteLibrary,
+                onOpenReaderGallery: onOpenReaderGallery
             )
         }
         .padding(.top, 12)
@@ -4994,10 +6305,33 @@ struct SettingsPanelView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var store: UsageStore
     @ObservedObject var updateStore: AppUpdateStore
+    @ObservedObject var readerStore: CodexReaderStore
     let onOpenPaletteLibrary: () -> Void
+    let onOpenReaderGallery: () -> Void
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.visualTokens) private var visualTokens
+    @State private var runtimeSelectionWarningVisible = false
 
     private var language: WidgetLanguage { settings.language }
+
+    private var codexReaderSectionDetail: String {
+        let installation = readerStore.snapshot.installation
+        if let version = installation.versionString {
+            if installation.supportsAntigravity {
+                return language.text(
+                    "AI Reader v\(version) · Codex & Antigravity",
+                    "AI Reader v\(version) · Codex & Antigravity"
+                )
+            }
+            return language.text(
+                "Reader v\(version) · 升级至 v0.3.0 支持 Antigravity",
+                "Reader v\(version) · Upgrade to v0.3.0 for Antigravity"
+            )
+        }
+        return installation.isAvailable
+            ? language.text("AI Reader 就绪 · 本地注入", "AI Reader Ready · Local")
+            : language.text("Reader 未安装", "Reader Not Installed")
+    }
 
     var body: some View {
         ZStack {
@@ -5066,18 +6400,51 @@ struct SettingsPanelView: View {
                 }
 
                 settingsSection(
+                    title: language.text("桌面端与阅读模式", "Desktop & Reader"),
+                    detail: codexReaderSectionDetail
+                ) {
+                    CodexReaderSettingsRows(
+                        settings: settings,
+                        readerStore: readerStore,
+                        onOpenGallery: onOpenReaderGallery
+                    )
+                }
+
+                settingsSection(
                     title: "Runtime",
                     detail: language.text("展示范围", "Display")
                 ) {
-                    SettingsPickerRow(
-                        title: language.text("展示 Runtime", "Visible runtimes"),
-                        detail: language.text("主窗口和菜单栏浮窗中的 Runtime 范围", "Runtime scope in the main window and menu popover")
-                    ) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(language.text("展示 Runtime", "Visible runtimes"))
+                                    .font(.system(size: settingsRowTitleFontSize, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                Text(runtimeVisibilityDetail)
+                                    .font(.system(size: settingsRowDetailFontSize, weight: .regular))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 6)
+                            if !settings.isAutoDetectingRuntimes {
+                                Button {
+                                    settings.resetVisibleRuntimesToAutoDetect()
+                                    runtimeSelectionWarningVisible = false
+                                } label: {
+                                    Text(language.text("恢复自动检测", "Auto-detect"))
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundStyle(visualTokens.accent.primary.color)
+                                }
+                                .buttonStyle(.plain)
+                                .help(language.text("清除手动勾选，恢复按本机已安装 Agent 自动展示", "Clear manual selection and auto-detect installed local agents"))
+                            }
+                        }
+
                         SettingsRuntimeMultiSelectControl(
                             selectedScopes: settings.visibleRuntimeScopes,
                             language: language
                         ) { scope in
-                            settings.setRuntime(scope, visible: !settings.isRuntimeVisible(scope))
+                            let changed = settings.setRuntime(scope, visible: !settings.isRuntimeVisible(scope))
+                            runtimeSelectionWarningVisible = !changed
                         }
                         .help(runtimeSelectionHelp)
                         .accessibilityLabel(language.text("展示 Runtime", "Visible runtimes"))
@@ -5086,7 +6453,83 @@ struct SettingsPanelView: View {
                                 .map(\.displayName)
                                 .joined(separator: ", ")
                         )
+
+                        if runtimeSelectionWarningVisible {
+                            HStack(spacing: 5) {
+                                Image(systemName: "exclamationmark.circle.fill")
+                                    .font(.system(size: 10, weight: .semibold))
+                                Text(language.text("至少保留一个 Runtime", "Keep at least one runtime"))
+                                    .font(.system(size: settingsRowDetailFontSize, weight: .medium))
+                            }
+                            .foregroundStyle(FixedVisualPalette.statusWarning)
+                        }
                     }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Divider()
+                        .opacity(0.45)
+                        .padding(.horizontal, 12)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(language.text("会员等级标定", "Membership tiers"))
+                                .font(.system(size: settingsRowTitleFontSize, weight: .semibold))
+                                .foregroundStyle(.primary)
+                            Text(language.text(
+                                "Codex 支持官方自动识别；Claude Code 与 Antigravity 可按实际订阅手动指定，顶栏与三环实时联动",
+                                "Codex detects automatically; set Claude Code and Antigravity tiers to style the titlebar and overview rings"
+                            ))
+                            .font(.system(size: settingsRowDetailFontSize, weight: .regular))
+                            .foregroundStyle(.secondary)
+                        }
+
+                        VStack(spacing: 6) {
+                            ForEach(RuntimeScope.allCases) { scope in
+                                let resolved = settings.resolvedMembershipTier(
+                                    for: scope,
+                                    runtimeSnapshot: store.runtimeSnapshot(for: scope)
+                                )
+                                HStack(alignment: .center, spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        RuntimeTierUnifiedChip(
+                                            viewScope: RuntimeViewScope(scope),
+                                            tier: resolved,
+                                            isSelected: false,
+                                            style: .settingsPreview,
+                                            language: language
+                                        )
+                                        Text(resolved.source.localizedSummary(language))
+                                            .font(.system(size: 9.5, weight: .regular))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+
+                                    Spacer(minLength: 6)
+
+                                    Picker(
+                                        "",
+                                        selection: membershipTierSelectionBinding(for: scope)
+                                    ) {
+                                        Text(language.text("自动检测", "Auto-detect"))
+                                            .tag(Optional<RuntimeMembershipTierOption>.none)
+                                        Divider()
+                                        ForEach(RuntimeMembershipTierOption.options(for: scope)) { option in
+                                            Text(option.displayName(language))
+                                                .tag(Optional<RuntimeMembershipTierOption>.some(option))
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .controlSize(.small)
+                                    .frame(width: 176)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
                 settingsSection(
@@ -5211,12 +6654,17 @@ struct SettingsPanelView: View {
                     SettingsValueRow(
                         title: language.text("当前 Runtime", "Current runtime"),
                         detail: language.text("主窗口数据范围", "Main window data scope"),
-                        value: store.selectedRuntimeScope.displayName
+                        value: store.selectedViewScope.localizedDisplayName(language)
                     )
                     SettingsValueRow(
                         title: language.text("计划状态", "Plan"),
                         detail: language.text("来自本机账户读取结果", "Read from the local account result"),
                         value: planLabel
+                    )
+                    SettingsValueRow(
+                        title: "Antigravity CLI",
+                        detail: language.text("本机 agy CLI 检测结果", "Local agy CLI detection"),
+                        value: antigravityCLIStatusLabel
                     )
                     AppUpdateSettingsRows(
                         settings: settings,
@@ -5313,8 +6761,55 @@ struct SettingsPanelView: View {
         }
     }
 
+    private var runtimeVisibilityDetail: String {
+        if settings.isAutoDetectingRuntimes {
+            let names = settings.detectedRuntimeScopes.isEmpty
+                ? language.text("未检出（默认 Codex）", "None detected (Codex fallback)")
+                : settings.detectedRuntimeScopes.map(\.displayName).joined(separator: "、")
+            return language.text(
+                "自动检测本机支持的 Agent（当前：\(names)）",
+                "Auto-detected local agents (\(names))"
+            )
+        }
+        return language.text(
+            "已手动自定义主窗口和菜单栏浮窗中的 Runtime 范围",
+            "Custom runtime scope in the main window and menu popover"
+        )
+    }
+
+    private func membershipTierSelectionBinding(for scope: RuntimeScope) -> Binding<RuntimeMembershipTierOption?> {
+        Binding(
+            get: { settings.membershipTierOverride(for: scope) },
+            set: { settings.setMembershipTierOverride($0, for: scope) }
+        )
+    }
+
     private var planLabel: String {
-        store.snapshot.account?.planType?.uppercased() ?? "LOCAL"
+        if store.selectedViewScope.isAll {
+            let count = store.visibleRuntimeScopes.count
+            return language.text("汇总 · \(count) 个 Runtime", "All · \(count) runtimes")
+        }
+        if let concrete = store.selectedViewScope.concreteScope {
+            let resolved = settings.resolvedMembershipTier(
+                for: concrete,
+                runtimeSnapshot: store.runtimeSnapshot(for: concrete)
+            )
+            if resolved.source != .unavailable {
+                return resolved.fullName
+            }
+        }
+        return store.snapshot.account?.planType?.uppercased() ?? "LOCAL"
+    }
+
+    private var antigravityCLIStatusLabel: String {
+        guard store.hasCheckedAntigravityCLI else {
+            return language.text("检测中", "Checking")
+        }
+        guard let info = store.antigravityCLIInfo else {
+            return language.text("未安装", "Not installed")
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        return info.formattedSettingsSummary(homeDirectory: home)
     }
 
     private var runtimeSelectionHelp: String {
@@ -5460,7 +6955,7 @@ struct SettingsRuntimeMultiSelectControl: View {
             }
         }
         .padding(3)
-        .frame(width: settingsAccessoryColumnWidth, height: settingsControlVisualHeight)
+        .frame(maxWidth: .infinity, minHeight: settingsControlVisualHeight, maxHeight: settingsControlVisualHeight)
         .background(
             RoundedRectangle(cornerRadius: settingsControlCornerRadius, style: .continuous)
                 .fill(FixedVisualPalette.controlFill(colorScheme))
@@ -5482,6 +6977,8 @@ struct SettingsRuntimeMultiSelectControl: View {
             return "Codex"
         case .claudeCode:
             return language.text("Claude Code", "Claude Code")
+        case .antigravity:
+            return "Antigravity"
         }
     }
 }
@@ -5619,8 +7116,18 @@ struct SettingsBaseRow<Accessory: View>: View {
 struct DashboardTabSwitch: View {
     @Environment(\.colorScheme) private var colorScheme
     let selectedTab: DashboardTab
+    var inferenceAlertSeverity: InferencePulseAlertSeverity? = nil
     let language: WidgetLanguage
     let onSelect: (DashboardTab) -> Void
+
+    private var inferenceAlertColor: Color? {
+        switch inferenceAlertSeverity {
+        case .high: return FixedVisualPalette.statusDanger
+        case .watch: return FixedVisualPalette.statusWarning
+        case .congested: return FixedVisualPalette.statusInfo
+        case nil: return nil
+        }
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -5645,6 +7152,16 @@ struct DashboardTabSwitch: View {
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .fill(selectedTab == tab ? FixedVisualPalette.controlSelectedFill(colorScheme) : Color.clear)
                     )
+                    .overlay(alignment: .topTrailing) {
+                        if tab == .inference, let dotColor = inferenceAlertColor {
+                            Circle()
+                                .fill(dotColor)
+                                .frame(width: 6, height: 6)
+                                .padding(.top, 3.5)
+                                .padding(.trailing, 4)
+                                .accessibilityHidden(true)
+                        }
+                    }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -5796,7 +7313,7 @@ private enum QuotaRingGeometry {
     static let center = CGPoint(x: outerDiameter / 2, y: outerDiameter / 2)
 }
 
-private extension QuotaWindowKind {
+extension QuotaWindowKind {
     var compactTitle: String {
         switch self {
         case .fiveHour: "5h"
@@ -5806,7 +7323,7 @@ private extension QuotaWindowKind {
     }
 }
 
-private extension QuotaPaletteRole {
+extension QuotaPaletteRole {
     func tokens(in visualTokens: ResolvedVisualTokens) -> QuotaRoleTokenSet {
         switch self {
         case .primary: visualTokens.quota.primary
@@ -5829,12 +7346,12 @@ private extension QuotaPaletteRole {
     }
 }
 
-private enum QuotaRingPosition: Equatable {
+enum QuotaRingPosition: Equatable {
     case outer
     case inner
 }
 
-private struct QuotaRingItem: Identifiable, Equatable {
+struct QuotaRingItem: Identifiable, Equatable {
     let kind: QuotaWindowKind
     let window: RateWindow
     let paletteRole: QuotaPaletteRole
@@ -5843,7 +7360,7 @@ private struct QuotaRingItem: Identifiable, Equatable {
     var id: QuotaWindowKind { kind }
 
     var remainingText: String {
-        "\(Int(window.remainingPercent.rounded()))%"
+        formatQuotaCompactPercent(window.remainingPercent)
     }
 
     var particleProgress: CGFloat? {
@@ -5852,14 +7369,14 @@ private struct QuotaRingItem: Identifiable, Equatable {
     }
 }
 
-private struct QuotaParticleLane: Equatable {
+struct QuotaParticleLane: Equatable {
     let radius: CGFloat
     let progress: CGFloat?
     let maximumCount: Int
     let phaseOffset: Double
 }
 
-private struct QuotaRingPresentation: Equatable {
+struct QuotaRingPresentation: Equatable {
     enum Topology: Equatable {
         case none
         case single
@@ -5969,6 +7486,8 @@ struct DualQuotaRing: View {
     let monthlyQuota: RateWindow?
     let quotaReadSucceeded: Bool
     let quotaIsStale: Bool
+    var title: String? = nil
+    var showsTitleHeader: Bool = true
     let language: WidgetLanguage
     let visualEnergyMode: VisualEnergyMode
     let animationMode: ParticleAnimationMode
@@ -6061,16 +7580,18 @@ struct DualQuotaRing: View {
                 }
             }
 
-            VStack(spacing: 0) {
-                OverviewVisualHeader(
-                    title: language.text("用量", "Usage"),
-                    systemName: nil,
-                    badge: nil
-                )
-                Spacer(minLength: 0)
+            if showsTitleHeader {
+                VStack(spacing: 0) {
+                    OverviewVisualHeader(
+                        title: title ?? language.text("用量", "Usage"),
+                        systemName: nil,
+                        badge: nil
+                    )
+                    Spacer(minLength: 0)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
@@ -6438,6 +7959,8 @@ private struct DualQuotaRingParticles: NSViewRepresentable {
                 NSWindow.didChangeOcclusionStateNotification,
                 NSWindow.didMiniaturizeNotification,
                 NSWindow.didDeminiaturizeNotification,
+                NSWindow.didEnterFullScreenNotification,
+                NSWindow.didExitFullScreenNotification,
                 NSWindow.willCloseNotification
             ]
             windowObservers = names.map { name in
@@ -7311,10 +8834,26 @@ private struct QuotaResetCompactSummary: View {
     let sevenDayQuota: RateWindow?
     let resetCredits: Int?
     let resetCreditDetails: [ResetCreditDetail]?
+    var runtimeScope: RuntimeScope = .codex
+    var quotaGroups: [QuotaGroupSnapshot]? = nil
+    var inspectingSecondaryGroup: Bool = false
+    var onToggleSecondaryGroup: (() -> Void)? = nil
     let language: WidgetLanguage
+    @Environment(\.visualTokens) private var visualTokens
+    @State private var isHoveringSecondaryGroup = false
+
+    private var primaryGroup: QuotaGroupSnapshot? {
+        guard let groups = quotaGroups, !groups.isEmpty else { return nil }
+        return groups.first(where: \.isPrimary) ?? groups.first
+    }
+
+    private var secondaryGroup: QuotaGroupSnapshot? {
+        guard let groups = quotaGroups, groups.count > 1 else { return nil }
+        return groups.first(where: { !$0.isPrimary }) ?? groups.dropFirst().first
+    }
 
     var body: some View {
-        HStack(spacing: 4) {
+        VStack(spacing: overviewFactRowSpacing) {
             OverviewFactTile(
                 systemName: "calendar.badge.clock",
                 value: sevenDayResetValue,
@@ -7322,14 +8861,146 @@ private struct QuotaResetCompactSummary: View {
             )
             .help(sevenDayResetHelp)
 
-            OverviewFactTile(
-                systemName: "arrow.counterclockwise.circle.fill",
-                value: resetCredits.map(String.init) ?? "--",
-                label: language.text("可用重置", "Resets")
-            )
-            .help(resetCreditHelp)
+            if runtimeScope == .antigravity {
+                antigravitySecondaryTile
+            } else {
+                OverviewFactTile(
+                    systemName: "arrow.counterclockwise.circle.fill",
+                    value: resetCredits.map(String.init) ?? "--",
+                    label: language.text("可用重置", "Resets")
+                )
+                .help(resetCreditHelp)
+            }
+        }
+        .frame(height: overviewBottomBandHeight, alignment: .top)
+        .overlay(alignment: .bottomTrailing) {
+            if runtimeScope == .antigravity,
+               isHoveringSecondaryGroup,
+               let payload = antigravityGroupsTooltipPayload {
+                ChartTooltipView(payload: payload, prefersOpaqueSurface: true, compact: true)
+                    .frame(width: 210)
+                    .offset(x: 42, y: 108)
+                    .allowsHitTesting(false)
+                    .zIndex(20)
+            }
         }
         .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private var antigravitySecondaryTile: some View {
+        let targetGroup = inspectingSecondaryGroup ? primaryGroup : secondaryGroup
+        let tileLabel = inspectingSecondaryGroup ? "Gemini" : "Claude/GPT"
+        let tileIcon = inspectingSecondaryGroup ? "sparkles" : "square.stack.3d.up.fill"
+        let tileValue: String = {
+            guard let pct = targetGroup?.lowestRemainingPercent else { return "--" }
+            if pct > 0, pct < 1 { return "<1%" }
+            return "\(Int(pct.rounded()))%"
+        }()
+
+        if secondaryGroup != nil {
+            Button {
+                onToggleSecondaryGroup?()
+            } label: {
+                OverviewFactTile(
+                    systemName: tileIcon,
+                    value: tileValue,
+                    label: tileLabel
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(
+                            inspectingSecondaryGroup
+                                ? visualTokens.accent.primary.color.opacity(0.75)
+                                : Color.clear,
+                            lineWidth: inspectingSecondaryGroup ? 1.1 : 0
+                        )
+                )
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering in
+                isHoveringSecondaryGroup = hovering
+            }
+            .help(antigravityGroupsHelp)
+            .accessibilityLabel(
+                inspectingSecondaryGroup
+                    ? language.text("切回 Gemini 配额环", "Switch back to Gemini quota ring")
+                    : language.text("点击查看 Claude/GPT 配额环", "Click to inspect Claude/GPT quota ring")
+            )
+        } else {
+            OverviewFactTile(
+                systemName: "square.stack.3d.up",
+                value: "--",
+                label: "Claude/GPT"
+            )
+            .help(language.text(
+                "当前账户未返回独立 Claude/GPT 配额分组。",
+                "No separate Claude/GPT quota group was returned for this account."
+            ))
+        }
+    }
+
+    private var antigravityGroupsTooltipPayload: ChartTooltipPayload? {
+        guard let groups = quotaGroups, !groups.isEmpty else { return nil }
+        var rows: [ChartTooltipRow] = []
+        for group in groups {
+            let shortName = group.isPrimary ? "Gemini" : "Claude/GPT"
+            if let w5 = group.fiveHourQuota {
+                let reset = w5.resetsAt.map { " · \(resetDateTime($0, language: language))" } ?? ""
+                rows.append(ChartTooltipRow(
+                    id: "\(group.id)-5h",
+                    label: "\(shortName) 5h",
+                    value: "\(Int(w5.remainingPercent.rounded()))%\(reset)"
+                ))
+            }
+            if let w7 = group.sevenDayQuota {
+                let reset = w7.resetsAt.map { " · \(resetDateTime($0, language: language))" } ?? ""
+                rows.append(ChartTooltipRow(
+                    id: "\(group.id)-7d",
+                    label: "\(shortName) 7d",
+                    value: "\(Int(w7.remainingPercent.rounded()))%\(reset)"
+                ))
+            }
+        }
+        guard !rows.isEmpty else { return nil }
+        rows.append(ChartTooltipRow(
+            id: "hint",
+            label: language.text("操作", "Action"),
+            value: inspectingSecondaryGroup
+                ? language.text("点击切回 Gemini", "Click for Gemini")
+                : language.text("点击切换配额环", "Click to toggle ring")
+        ))
+        return ChartTooltipPayload(
+            title: language.text("Antigravity 全分组配额", "Antigravity Quota Groups"),
+            rows: rows
+        )
+    }
+
+    private var antigravityGroupsHelp: String {
+        guard let groups = quotaGroups, !groups.isEmpty else {
+            return language.text("配额分组暂不可用", "Quota groups unavailable")
+        }
+        var lines: [String] = []
+        for group in groups {
+            var parts: [String] = []
+            if let w5 = group.fiveHourQuota {
+                let pct = "\(Int(w5.remainingPercent.rounded()))%"
+                let reset = w5.resetsAt.map { " (\(resetDateTime($0, language: language)))" } ?? ""
+                parts.append("5h \(pct)\(reset)")
+            }
+            if let w7 = group.sevenDayQuota {
+                let pct = "\(Int(w7.remainingPercent.rounded()))%"
+                let reset = w7.resetsAt.map { " (\(resetDateTime($0, language: language)))" } ?? ""
+                parts.append("7d \(pct)\(reset)")
+            }
+            lines.append("\(group.name): \(parts.joined(separator: " / "))")
+        }
+        lines.append(
+            inspectingSecondaryGroup
+                ? language.text("点击切回 Gemini 配额环", "Click to switch back to Gemini ring")
+                : language.text("点击切换主环查看 Claude/GPT 配额", "Click to inspect Claude/GPT in the main ring")
+        )
+        return lines.joined(separator: "\n")
     }
 
     private var sevenDayResetValue: String {
@@ -7439,6 +9110,8 @@ struct DetailedTokenMetricCard: View {
     let usage: PricedTokenUsage?
     let fallbackTokens: Int64?
     var pendingLabel: String? = nil
+    var breakdownHelp: String? = nil
+    var compactInlineBar: Bool = false
     let language: WidgetLanguage
     @Environment(\.visualTokens) private var visualTokens
 
@@ -7446,8 +9119,81 @@ struct DetailedTokenMetricCard: View {
         usage?.tokens.visibleTotalTokens ?? fallbackTokens
     }
 
+    private var formattedCostLabel: String {
+        if let pendingLabel { return pendingLabel }
+        guard let cost = usage?.estimatedCostUSD else { return formatUSD(nil) }
+        let base = formatUSD(cost)
+        if usage?.usesReferencePricing == true, cost > 0 {
+            return "≈\(base)"
+        }
+        return base
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        if compactInlineBar {
+            compactBody
+        } else {
+            standardBody
+        }
+    }
+
+    private var compactBody: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 6) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        Image(systemName: systemName)
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 18, height: 18)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(FixedVisualPalette.surfaceTrack)
+                            )
+                        Text(title)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.84)
+                    }
+
+                    Text(formattedCostLabel)
+                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.76)
+                }
+
+                Spacer(minLength: 6)
+
+                Text(formatTokens(displayTokens))
+                    .font(.system(size: 21, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+            }
+            .frame(height: 36, alignment: .center)
+
+            Spacer(minLength: 6)
+
+            TokenSplitInlineBar(tokens: usage?.tokens, language: language)
+                .frame(height: 34)
+        }
+        .padding(.horizontal, dashboardCardPadding)
+        .padding(.vertical, 8)
+        .frame(
+            maxWidth: .infinity,
+            minHeight: overviewBottomBandHeight,
+            maxHeight: overviewBottomBandHeight,
+            alignment: .topLeading
+        )
+        .cardBackground(cornerRadius: dashboardCardCornerRadius)
+        .help(breakdownHelp ?? "")
+    }
+
+    private var standardBody: some View {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: systemName)
                     .font(.system(size: 10, weight: .bold))
@@ -7462,14 +9208,14 @@ struct DetailedTokenMetricCard: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                Text(pendingLabel ?? formatUSD(usage?.estimatedCostUSD))
+                Text(formattedCostLabel)
                     .font(.system(size: 10, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.72)
             }
-            .frame(height: dashboardCardHeaderHeight, alignment: .center)
+            .frame(height: 22, alignment: .center)
 
             Text(formatTokens(displayTokens))
                 .font(.system(size: 21, weight: .bold, design: .rounded))
@@ -7480,7 +9226,9 @@ struct DetailedTokenMetricCard: View {
             TokenSplitBar(tokens: usage?.tokens)
                 .frame(height: 8)
 
-            VStack(spacing: 3) {
+            Spacer(minLength: 0)
+
+            VStack(spacing: 3.5) {
                 TokenSplitLegendRow(
                     title: language.text("未缓存", "Input"),
                     value: usage?.tokens.uncachedInputTokens,
@@ -7489,6 +9237,7 @@ struct DetailedTokenMetricCard: View {
                 TokenSplitLegendRow(
                     title: language.text("缓存", "Cached"),
                     value: usage?.tokens.billableCachedInputTokens,
+                    cacheHitRate: usage?.tokens.cacheHitRate,
                     color: visualTokens.data.tokenCached.color
                 )
                 TokenSplitLegendRow(
@@ -7498,9 +9247,127 @@ struct DetailedTokenMetricCard: View {
                 )
             }
         }
-        .padding(dashboardCardPadding)
-        .frame(maxWidth: .infinity, minHeight: 128, alignment: .leading)
+        .padding(.horizontal, dashboardCardPadding)
+        .padding(.vertical, 9)
+        .frame(
+            maxWidth: .infinity,
+            minHeight: overviewVisualCanvasHeight,
+            maxHeight: overviewVisualCanvasHeight,
+            alignment: .topLeading
+        )
         .cardBackground(cornerRadius: dashboardCardCornerRadius)
+        .help(breakdownHelp ?? "")
+    }
+}
+
+struct TokenSplitInlineBar: View {
+    let tokens: TokenBreakdown?
+    let language: WidgetLanguage
+    @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        let splitTotal = tokens?.splitTotalTokens ?? 0
+
+        ZStack {
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    shape
+                        .fill(FixedVisualPalette.surfaceTrack)
+
+                    if let tokens, splitTotal > 0 {
+                        let wInput = segmentWidth(tokens.uncachedInputTokens, total: splitTotal, available: geometry.size.width)
+                        let wCached = segmentWidth(tokens.billableCachedInputTokens, total: splitTotal, available: geometry.size.width)
+                        let wOutput = segmentWidth(tokens.outputTokens, total: splitTotal, available: geometry.size.width)
+                        let washOpacity = colorScheme == .dark ? 0.22 : 0.14
+
+                        VStack(spacing: 0) {
+                            HStack(spacing: 0) {
+                                Rectangle()
+                                    .fill(visualTokens.data.tokenInput.color.opacity(washOpacity))
+                                    .frame(width: wInput)
+                                Rectangle()
+                                    .fill(visualTokens.data.tokenCached.color.opacity(washOpacity))
+                                    .frame(width: wCached)
+                                Rectangle()
+                                    .fill(visualTokens.data.tokenOutput.color.opacity(washOpacity))
+                                    .frame(width: wOutput)
+                            }
+                            HStack(spacing: 0) {
+                                Rectangle()
+                                    .fill(visualTokens.data.tokenInput.color)
+                                    .frame(width: wInput)
+                                Rectangle()
+                                    .fill(visualTokens.data.tokenCached.color)
+                                    .frame(width: wCached)
+                                Rectangle()
+                                    .fill(visualTokens.data.tokenOutput.color)
+                                    .frame(width: wOutput)
+                            }
+                            .frame(height: 3.5)
+                        }
+                        .clipShape(shape)
+                    }
+                }
+            }
+
+            HStack(spacing: 2) {
+                inlineSlot(
+                    title: language.text("未缓存", "Input"),
+                    value: tokens?.uncachedInputTokens,
+                    cacheHitRate: nil,
+                    color: visualTokens.data.tokenInput.color
+                )
+                inlineSlot(
+                    title: language.text("缓存", "Cached"),
+                    value: tokens?.billableCachedInputTokens,
+                    cacheHitRate: tokens?.cacheHitRate,
+                    color: visualTokens.data.tokenCached.color
+                )
+                inlineSlot(
+                    title: language.text("输出", "Output"),
+                    value: tokens?.outputTokens,
+                    cacheHitRate: nil,
+                    color: visualTokens.data.tokenOutput.color
+                )
+            }
+            .padding(.horizontal, 4)
+            .padding(.top, 3.5)
+            .padding(.bottom, 6.5)
+        }
+        .overlay(
+            shape.strokeBorder(FixedVisualPalette.cardStroke(colorScheme).opacity(0.55), lineWidth: 0.6)
+        )
+    }
+
+    private func inlineSlot(title: String, value: Int64?, cacheHitRate: Double?, color: Color) -> some View {
+        VStack(spacing: 0.5) {
+            HStack(spacing: 2) {
+                Circle()
+                    .fill(color)
+                    .frame(width: 4.5, height: 4.5)
+                Text(title)
+                    .font(.system(size: 7.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if let hit = cacheHitRate {
+                    TokenCacheHitBadge(rate: hit, compact: true)
+                }
+            }
+            Text(formatTokens(value))
+                .font(.system(size: 9, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func segmentWidth(_ value: Int64, total: Int64, available: CGFloat) -> CGFloat {
+        guard total > 0, value > 0 else { return 0 }
+        return max(2, available * CGFloat(Double(value) / Double(total)))
     }
 }
 
@@ -7542,6 +9409,7 @@ struct TokenSplitBar: View {
 struct TokenSplitLegendRow: View {
     let title: String
     let value: Int64?
+    var cacheHitRate: Double? = nil
     let color: Color
 
     var body: some View {
@@ -7553,6 +9421,9 @@ struct TokenSplitLegendRow: View {
                 .font(.system(size: 9, weight: .medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+            if let hit = cacheHitRate {
+                TokenCacheHitBadge(rate: hit, compact: false)
+            }
             Spacer(minLength: 4)
             Text(formatTokens(value))
                 .font(.system(size: 9, weight: .semibold, design: .rounded))
@@ -7564,37 +9435,56 @@ struct TokenSplitLegendRow: View {
     }
 }
 
-private struct SubscriptionMilestone: Identifiable {
-    let id: String
-    let title: String
-    let amountUSD: Double
+struct TokenCacheHitBadge: View {
+    let rate: Double
+    let compact: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var clamped: Double { min(max(rate, 0), 1) }
+
+    private var tint: Color {
+        if clamped < 0.55 { return FixedVisualPalette.statusDanger }
+        if clamped < 0.75 { return FixedVisualPalette.statusWarning }
+        return FixedVisualPalette.statusSuccess
+    }
+
+    private var labelText: String {
+        if clamped > 0 && clamped < 0.005 { return "<1%" }
+        return "\(Int((clamped * 100).rounded()))%"
+    }
+
+    var body: some View {
+        Text(labelText)
+            .font(.system(size: compact ? 7.2 : 7.8, weight: .bold, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(tint)
+            .padding(.horizontal, compact ? 3 : 4)
+            .padding(.vertical, 0.5)
+            .background(
+                RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                    .fill(tint.opacity(colorScheme == .dark ? 0.19 : 0.13))
+            )
+            .lineLimit(1)
+            .fixedSize()
+    }
 }
-
-private let subscriptionMilestones: [SubscriptionMilestone] = [
-    SubscriptionMilestone(id: "plus", title: "Plus", amountUSD: 20),
-    SubscriptionMilestone(id: "pro100", title: "Pro100", amountUSD: 100),
-    SubscriptionMilestone(id: "pro200", title: "Pro200", amountUSD: 200)
-]
-
-// Used only as a stable monthly reference ceiling. Actual usage still uses
-// per-request model, service-tier, context-length, cache-write, and token splits.
-private let quotaValueDailyTokenLimit: Double = 200_000_000
-private let quotaValueBillingDays: Double = 30
-private let quotaValueUncachedInputShare = 0.30
-private let quotaValueCachedInputShare = 0.50
-private let quotaValueOutputShare = 0.20
-private let quotaValueReferencePrice = modelTokenPrice(for: "chat-latest")
-private let quotaValueWeightedPricePerMillion =
-    quotaValueUncachedInputShare * quotaValueReferencePrice.inputPerMillion
-    + quotaValueCachedInputShare * quotaValueReferencePrice.cachedInputPerMillion
-    + quotaValueOutputShare * quotaValueReferencePrice.outputPerMillion
-private let quotaValueMonthlyTokenLimit = quotaValueDailyTokenLimit * quotaValueBillingDays
-private let quotaValueMonthlyMaxUSD = quotaValueMonthlyTokenLimit / 1_000_000 * quotaValueWeightedPricePerMillion
 
 struct WoolProgressCard: View {
     let usage: PricedTokenUsage?
+    var runtimeScope: RuntimeScope = .codex
+    var account: AccountInfo? = nil
+    var usageTrend: UsageTrend? = nil
+    var referenceDate: Date = Date()
     let language: WidgetLanguage
     @Environment(\.visualTokens) private var visualTokens
+
+    private var isPayAsYouGo: Bool {
+        WoolProgressScale.isPayAsYouGoAccount(account, scope: runtimeScope)
+    }
+
+    private var activeMilestones: [SubscriptionMilestone] {
+        isPayAsYouGo ? [] : WoolProgressScale.milestones(for: runtimeScope)
+    }
 
     private var cost: Double {
         usage?.estimatedCostUSD ?? 0
@@ -7605,80 +9495,167 @@ struct WoolProgressCard: View {
     }
 
     private var maxValue: Double {
-        max(quotaValueMonthlyMaxUSD, subscriptionMilestones.map(\.amountUSD).max() ?? 200)
+        WoolProgressScale.ceilingUSD(for: cost, milestones: activeMilestones)
+    }
+
+    private var highestReachedIndex: Int? {
+        WoolProgressScale.highestReachedMilestoneIndex(costUSD: cost, milestones: activeMilestones)
     }
 
     private var accent: Color {
-        if cost >= 200 { return visualTokens.data.milestones[2].color }
-        if cost >= 100 { return visualTokens.data.milestones[1].color }
-        if cost >= 20 { return visualTokens.data.milestones[0].color }
+        if isPayAsYouGo {
+            return visualTokens.accent.primary.color
+        }
+        if let reached = highestReachedIndex {
+            return WoolProgressScale.milestoneColor(at: reached, tokens: visualTokens)
+        }
         return FixedVisualPalette.statusWarning
     }
 
+    private var headerIcon: String {
+        if isPayAsYouGo {
+            return "dollarsign.circle"
+        }
+        return highestReachedIndex != nil ? "chart.line.uptrend.xyaxis" : "target"
+    }
+
+    private var headerTitle: String {
+        if isPayAsYouGo {
+            return language.text("本月 API 估算", "Monthly API estimate")
+        }
+        return language.text("羊毛进度", "Value progress")
+    }
+
+    private var detailHelpText: String {
+        var lines: [String] = []
+        let monthLabel = formatUSD(usage?.estimatedCostUSD)
+        lines.append(language.text(
+            "本月累计（自然月）：\(usesReferencePricing ? "≈" : "")\(monthLabel)",
+            "Month-to-date (calendar month): \(usesReferencePricing ? "≈" : "")\(monthLabel)"
+        ))
+
+        if let projection = WoolProgressScale.monthProjection(
+            monthCostUSD: usage?.estimatedCostUSD,
+            dayBuckets: usageTrend?.dayBuckets,
+            now: referenceDate
+        ) {
+            let projectedText = formatUSD(projection.projectedMonthCostUSD)
+            if projection.usesEarlyMonthSmoothing {
+                lines.append(language.text(
+                    "月末预计：\(projectedText)（月初参考近 30 天节奏）",
+                    "Projected month-end: \(projectedText) (smoothed with 30d pace)"
+                ))
+            } else {
+                lines.append(language.text(
+                    "月末预计：\(projectedText)（按本月日均节奏）",
+                    "Projected month-end: \(projectedText) (at current MTD pace)"
+                ))
+            }
+            if let r30 = projection.rolling30DayCostUSD {
+                lines.append(language.text(
+                    "近 30 天累计：\(formatUSD(r30))",
+                    "Rolling 30-day total: \(formatUSD(r30))"
+                ))
+            }
+        }
+
+        if let tokens = usage?.tokens, !tokens.isZero {
+            let uncached = formatTokens(tokens.ordinaryUncachedInputTokens)
+            let cached = formatTokens(tokens.billableCachedInputTokens)
+            let write = formatTokens(tokens.billableCacheWriteInputTokens)
+            let output = formatTokens(tokens.outputTokens)
+            lines.append(language.text(
+                "本月构成：输入 \(uncached) · 缓存读 \(cached) · 缓存写 \(write) · 输出 \(output)",
+                "Monthly split: In \(uncached) · Cache read \(cached) · Cache write \(write) · Out \(output)"
+            ))
+        }
+
+        if usesReferencePricing {
+            lines.append(language.text(
+                "口径：包含参考定价模型或计费条件，仅统计本机记录，不代表实际账单",
+                "Basis: includes reference-priced models or tiers; local records only, not an actual bill"
+            ))
+        } else {
+            lines.append(language.text(
+                "口径：按各模型官方 API 单价估算，仅统计本机记录（不含网页/移动端与实际账单）",
+                "Basis: official API rates on local records only (excludes web/mobile usage and actual bills)"
+            ))
+        }
+        return lines.joined(separator: "\n")
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: cost >= 20 ? "chart.line.uptrend.xyaxis" : "target")
+                Image(systemName: headerIcon)
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(accent)
-                Text(language.text("羊毛进度", "Value progress"))
+                Text(headerTitle)
                     .font(.system(size: 12, weight: .semibold))
                 Spacer(minLength: 8)
                 Text((usesReferencePricing ? "≈" : "") + formatUSD(usage?.estimatedCostUSD))
                     .font(.system(size: 16, weight: .bold, design: .rounded))
                     .monospacedDigit()
-                    .help(usesReferencePricing
-                        ? language.text(
-                            "包含缺少专属价格的模型或计费条件，按参考费率折算；不代表实际账单",
-                            "Includes reference rates for unpriced models or billing conditions; this is not an actual bill"
-                        )
-                        : language.text("按对应模型的官方 API 价格估算", "Estimated with each model's official API price"))
+                    .help(detailHelpText)
                 Text("/ \(formatCompactUSD(maxValue))")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
-            .frame(height: dashboardCardHeaderHeight, alignment: .center)
+            .frame(height: 24, alignment: .center)
 
             QuotaValueProgressBar(
                 currentValue: cost,
-                maxValue: maxValue
+                maxValue: maxValue,
+                milestones: activeMilestones
             )
             .frame(height: 18)
 
-            HStack(spacing: 8) {
-                ForEach(subscriptionMilestones) { milestone in
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(milestoneColor(milestone))
-                            .frame(width: 5, height: 5)
-                        Text(milestone.title)
-                            .font(.system(size: 8.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+            Spacer(minLength: 0)
+
+            HStack(spacing: 7) {
+                if isPayAsYouGo {
+                    Text(language.text("按量计费 · 非订阅回本", "Pay-as-you-go · API billing"))
+                        .font(.system(size: 8.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else {
+                    ForEach(Array(activeMilestones.enumerated()), id: \.element.id) { index, milestone in
+                        HStack(spacing: 3.5) {
+                            Circle()
+                                .fill(WoolProgressScale.milestoneColor(at: index, tokens: visualTokens))
+                                .frame(width: 5, height: 5)
+                            Text(milestone.title)
+                                .font(.system(size: 8.5, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
                 }
                 Spacer(minLength: 4)
-                Text("\(language.text("参考上限", "Reference ceiling")) \(formatCompactUSD(maxValue))")
+                Text("\(language.text("标尺上限", "Scale cap")) \(formatCompactUSD(maxValue))")
                     .font(.system(size: 8.5, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-
         }
-        .padding(dashboardCardPadding)
+        .padding(.horizontal, dashboardCardPadding)
+        .padding(.vertical, 9)
+        .frame(
+            maxWidth: .infinity,
+            minHeight: overviewBottomBandHeight,
+            maxHeight: overviewBottomBandHeight,
+            alignment: .topLeading
+        )
         .cardBackground(cornerRadius: dashboardCardCornerRadius)
-    }
-
-    private func milestoneColor(_ milestone: SubscriptionMilestone) -> Color {
-        let index = subscriptionMilestones.firstIndex(where: { $0.id == milestone.id }) ?? 0
-        return visualTokens.data.milestones[min(index, visualTokens.data.milestones.count - 1)].color
+        .help(detailHelpText)
     }
 }
 
 struct QuotaValueProgressBar: View {
     let currentValue: Double
     let maxValue: Double
+    var milestones: [SubscriptionMilestone] = WoolProgressScale.codexMilestones
     @Environment(\.visualTokens) private var visualTokens
 
     var body: some View {
@@ -7705,10 +9682,10 @@ struct QuotaValueProgressBar: View {
                         }
                     }
 
-                ForEach(subscriptionMilestones) { milestone in
+                ForEach(Array(milestones.enumerated()), id: \.element.id) { index, milestone in
                     let x = valueOffset(milestone.amountUSD, width: width)
                     Circle()
-                        .fill(milestoneColor(milestone))
+                        .fill(WoolProgressScale.milestoneColor(at: index, tokens: visualTokens))
                         .frame(width: 7, height: 7)
                         .overlay(
                             Circle()
@@ -7723,33 +9700,9 @@ struct QuotaValueProgressBar: View {
     }
 
     private func valueOffset(_ amount: Double, width: CGFloat) -> CGFloat {
-        guard maxValue > 0 else { return 0 }
-        let subscriptionCeiling = subscriptionMilestones.map(\.amountUSD).max() ?? 200
-        let subscriptionBand = 0.28
-        let clamped = max(0, min(amount, maxValue))
-
-        let fraction: Double
-        if clamped <= subscriptionCeiling {
-            fraction = subscriptionBand * (clamped / subscriptionCeiling)
-        } else {
-            let remainingValue = max(maxValue - subscriptionCeiling, 0)
-            let scaleBase = max(subscriptionCeiling, 1)
-            if remainingValue <= 0 {
-                fraction = 1
-            } else {
-                let tailValue = clamped - subscriptionCeiling
-                let tailProgress = log1p(tailValue / scaleBase) / log1p(remainingValue / scaleBase)
-                fraction = subscriptionBand + (1 - subscriptionBand) * tailProgress
-            }
-        }
-
-        let raw = width * CGFloat(max(0, min(1, fraction)))
+        let fraction = WoolProgressScale.normalizedFraction(for: amount, ceilingUSD: maxValue)
+        let raw = width * CGFloat(fraction)
         return min(max(raw, 0), width)
-    }
-
-    private func milestoneColor(_ milestone: SubscriptionMilestone) -> Color {
-        let index = subscriptionMilestones.firstIndex(where: { $0.id == milestone.id }) ?? 0
-        return visualTokens.data.milestones[min(index, visualTokens.data.milestones.count - 1)].color
     }
 }
 
@@ -7901,7 +9854,8 @@ struct ChartTooltipView: View {
 private func usageTooltipPayload(
     date: Date,
     usage: PricedTokenUsage?,
-    runtimeScope: RuntimeScope,
+    viewScope: RuntimeViewScope,
+    runtimeBreakdown: [(scope: RuntimeScope, tokens: Int64, costUSD: Double)] = [],
     sourceQuality: UsageSourceQuality,
     language: WidgetLanguage
 ) -> ChartTooltipPayload {
@@ -7910,7 +9864,7 @@ private func usageTooltipPayload(
         return ChartTooltipPayload(
             title: title,
             rows: [
-                ChartTooltipRow(id: "runtime", label: "Runtime", value: runtimeScope.displayName),
+                ChartTooltipRow(id: "runtime", label: "Runtime", value: viewScope.localizedDisplayName(language)),
                 ChartTooltipRow(id: "total", label: language.text("总量", "Total"), value: "0 tokens"),
                 ChartTooltipRow(id: "status", label: language.text("状态", "Status"), value: language.text("无本机记录", "No local records")),
                 ChartTooltipRow(id: "source", label: language.text("口径", "Source"), value: sourceQualityText(sourceQuality, language: language))
@@ -7919,7 +9873,7 @@ private func usageTooltipPayload(
     }
 
     var rows = [
-        ChartTooltipRow(id: "runtime", label: "Runtime", value: runtimeScope.displayName),
+        ChartTooltipRow(id: "runtime", label: "Runtime", value: viewScope.localizedDisplayName(language)),
         ChartTooltipRow(
             id: "total",
             label: language.text("总量", "Total"),
@@ -7952,11 +9906,22 @@ private func usageTooltipPayload(
     }
 
     if usage.estimatedCostUSD > 0 {
+        let prefix = usage.usesReferencePricing ? "≈" : ""
         rows.append(ChartTooltipRow(
             id: "cost",
             label: language.text("估算", "Est."),
-            value: formatUSD(usage.estimatedCostUSD)
+            value: "\(prefix)\(formatUSD(usage.estimatedCostUSD))"
         ))
+    }
+
+    if viewScope.isAll, !runtimeBreakdown.isEmpty {
+        for item in runtimeBreakdown {
+            rows.append(ChartTooltipRow(
+                id: "rt-\(item.scope.runtimeId)",
+                label: item.scope.displayName,
+                value: formatTokens(item.tokens)
+            ))
+        }
     }
 
     rows.append(ChartTooltipRow(
@@ -7970,7 +9935,9 @@ private func usageTooltipPayload(
 
 struct UsageTrendPanel: View {
     let trend: UsageTrend?
-    let runtimeScope: RuntimeScope
+    let viewScope: RuntimeViewScope
+    var runtimeTrends: [ModelUsageTrend] = []
+    var dailyBreakdownProvider: ((String) -> [(scope: RuntimeScope, tokens: Int64, costUSD: Double)])? = nil
     let language: WidgetLanguage
     @Binding var window: UsageTrendWindow
 
@@ -7979,7 +9946,12 @@ struct UsageTrendPanel: View {
             VStack(alignment: .leading, spacing: usageTrendCardSpacing) {
                 GeometryReader { geometry in
                     HStack(alignment: .top, spacing: usageTrendCardSpacing) {
-                        UsageHeatmapCard(trend: trend, runtimeScope: runtimeScope, language: language)
+                        UsageHeatmapCard(
+                            trend: trend,
+                            viewScope: viewScope,
+                            dailyBreakdownProvider: dailyBreakdownProvider,
+                            language: language
+                        )
                             .frame(
                                 width: usageTrendHeatmapCardWidth(
                                     containerWidth: geometry.size.width,
@@ -8005,7 +9977,7 @@ struct UsageTrendPanel: View {
                         } else {
                             UsageSevenDaySummaryCard(
                                 trend: trend,
-                                runtimeScope: runtimeScope,
+                                viewScope: viewScope,
                                 language: language
                             )
                                 .frame(
@@ -8024,7 +9996,8 @@ struct UsageTrendPanel: View {
                 if showsModelAttribution(for: trend) {
                     ModelUsageAreaChartCard(
                         trend: trend,
-                        runtimeScope: runtimeScope,
+                        viewScope: viewScope,
+                        runtimeTrends: runtimeTrends,
                         language: language,
                         window: $window
                     )
@@ -8036,19 +10009,22 @@ struct UsageTrendPanel: View {
             AnalyticsEmptyState(
                 systemName: "chart.bar.doc.horizontal",
                 title: language.text("暂无用量趋势", "No usage trend"),
-                detail: language.text("完成一次 Codex 会话后，这里会显示最近半年的每日 token 热力图和模型趋势。", "After one Codex session, this panel shows a daily token heatmap and model trend for the last six months.")
+                detail: language.text(
+                    "完成一次 \(viewScope.localizedDisplayName(language)) 会话后，这里会显示最近半年的每日 token 热力图和模型趋势。",
+                    "After one \(viewScope.localizedDisplayName(language)) session, this panel shows a daily token heatmap and model trend for the last six months."
+                )
             )
         }
     }
 
     private func showsModelAttribution(for trend: UsageTrend) -> Bool {
-        runtimeScope == .codex && trend.modelTrends != nil
+        (viewScope == .all || viewScope == .codex || viewScope == .antigravity) && trend.modelTrends != nil
     }
 }
 
 struct UsageSevenDaySummaryCard: View {
     let trend: UsageTrend
-    let runtimeScope: RuntimeScope
+    let viewScope: RuntimeViewScope
     let language: WidgetLanguage
 
     var body: some View {
@@ -8065,7 +10041,7 @@ struct UsageSevenDaySummaryCard: View {
                         .lineLimit(1)
                 }
 
-                SevenDayLineChart(buckets: lastSevenDayBuckets, runtimeScope: runtimeScope, language: language)
+                SevenDayLineChart(buckets: lastSevenDayBuckets, viewScope: viewScope, language: language)
                     .frame(height: 116)
 
                 Spacer(minLength: 0)
@@ -8109,7 +10085,7 @@ struct UsageSevenDaySummaryCard: View {
 
 struct SevenDayLineChart: View {
     let buckets: [UsageDayBucket]
-    let runtimeScope: RuntimeScope
+    let viewScope: RuntimeViewScope
     let language: WidgetLanguage
     @State private var hoveredBucket: UsageDayBucket?
     @State private var hoverAnchor: CGPoint = .zero
@@ -8230,7 +10206,7 @@ struct SevenDayLineChart: View {
         usageTooltipPayload(
             date: bucket.date,
             usage: bucket.usage,
-            runtimeScope: runtimeScope,
+            viewScope: viewScope,
             sourceQuality: bucket.sourceQuality,
             language: language
         )
@@ -8239,18 +10215,35 @@ struct SevenDayLineChart: View {
 
 struct ModelUsageAreaChartCard: View {
     let trend: UsageTrend
-    let runtimeScope: RuntimeScope
+    let viewScope: RuntimeViewScope
+    var runtimeTrends: [ModelUsageTrend] = []
     let language: WidgetLanguage
     @Binding var window: UsageTrendWindow
     @State private var metric: UsageTrendMetric = .tokens
+    @State private var dimension: UsageTrendDimension = .model
     @Environment(\.visualTokens) private var visualTokens
 
-    private var series: [ModelUsageAreaSeries] {
-        ModelUsageAreaSeriesBuilder.build(from: trend, window: window)
+    private var canSwitchDimension: Bool {
+        viewScope.isAll && !runtimeTrends.isEmpty
+    }
+
+    private var effectiveDimension: UsageTrendDimension {
+        canSwitchDimension ? dimension : .model
     }
 
     private var totalBuckets: [UsageDayBucket] {
         ModelUsageAreaSeriesBuilder.dateBuckets(from: trend, window: window)
+    }
+
+    private var series: [ModelUsageAreaSeries] {
+        if effectiveDimension == .runtime {
+            return ModelUsageAreaSeriesBuilder.build(
+                modelTrends: runtimeTrends,
+                dateBuckets: totalBuckets,
+                sourceQuality: trend.sourceQuality
+            )
+        }
+        return ModelUsageAreaSeriesBuilder.build(from: trend, window: window)
     }
 
     private var colorMap: ModelUsageSeriesColorMap {
@@ -8271,10 +10264,22 @@ struct ModelUsageAreaChartCard: View {
         DashboardCard {
             VStack(alignment: .leading, spacing: dashboardCardContentSpacing) {
                 DashboardCardHeader(
-                    title: language.text("模型用量趋势", "Model usage trend"),
+                    title: effectiveDimension == .runtime
+                        ? language.text("Runtime 用量趋势", "Runtime usage trend")
+                        : language.text("模型用量趋势", "Model usage trend"),
                     systemName: "chart.xyaxis.line"
                 ) {
                     HStack(spacing: 6) {
+                        if canSwitchDimension {
+                            Picker("", selection: $dimension) {
+                                Text(language.text("按模型", "By model")).tag(UsageTrendDimension.model)
+                                Text(language.text("按 Runtime", "By runtime")).tag(UsageTrendDimension.runtime)
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                            .controlSize(.mini)
+                            .frame(width: 136, height: dashboardHeaderControlHeight)
+                        }
                         InfoChip(
                             title: language.text("口径", "Source"),
                             value: sourceQualityText(trend.sourceQuality, language: language)
@@ -8327,7 +10332,7 @@ struct ModelUsageAreaChartCard: View {
                     ModelUsageAreaChart(
                         series: series,
                         metric: metric,
-                        runtimeScope: runtimeScope,
+                        viewScope: viewScope,
                         language: language,
                         colorMap: colorMap,
                         window: window,
@@ -8578,7 +10583,7 @@ private struct ModelUsageLegend: View {
 private struct ModelUsageAreaChart: View {
     let series: [ModelUsageAreaSeries]
     let metric: UsageTrendMetric
-    let runtimeScope: RuntimeScope
+    let viewScope: RuntimeViewScope
     let language: WidgetLanguage
     let colorMap: ModelUsageSeriesColorMap
     let window: UsageTrendWindow
@@ -8853,7 +10858,7 @@ private struct ModelUsageAreaChart: View {
         rows.append(ChartTooltipRow(
             id: "runtime",
             label: language.text("运行时", "Runtime"),
-            value: runtimeScope.displayName
+            value: viewScope.localizedDisplayName(language)
         ))
         rows.append(ChartTooltipRow(
             id: "source",
@@ -8904,7 +10909,8 @@ private struct ModelUsageAreaChart: View {
 
 struct UsageHeatmapCard: View {
     let trend: UsageTrend
-    let runtimeScope: RuntimeScope
+    let viewScope: RuntimeViewScope
+    var dailyBreakdownProvider: ((String) -> [(scope: RuntimeScope, tokens: Int64, costUSD: Double)])? = nil
     let language: WidgetLanguage
     @Environment(\.visualTokens) private var visualTokens
 
@@ -8921,7 +10927,12 @@ struct UsageHeatmapCard: View {
                     )
                 }
 
-                UsageHeatmapView(trend: trend, runtimeScope: runtimeScope, language: language)
+                UsageHeatmapView(
+                    trend: trend,
+                    viewScope: viewScope,
+                    dailyBreakdownProvider: dailyBreakdownProvider,
+                    language: language
+                )
 
                 Spacer(minLength: 0)
 
@@ -8948,7 +10959,8 @@ struct UsageHeatmapCard: View {
 
 struct UsageHeatmapView: View {
     let trend: UsageTrend
-    let runtimeScope: RuntimeScope
+    let viewScope: RuntimeViewScope
+    var dailyBreakdownProvider: ((String) -> [(scope: RuntimeScope, tokens: Int64, costUSD: Double)])? = nil
     let language: WidgetLanguage
     @State private var hoveredCell: UsageHeatmapDay?
     @State private var hoverAnchor: CGPoint = .zero
@@ -9145,7 +11157,8 @@ struct UsageHeatmapView: View {
         usageTooltipPayload(
             date: cell.date,
             usage: cell.usage,
-            runtimeScope: runtimeScope,
+            viewScope: viewScope,
+            runtimeBreakdown: dailyBreakdownProvider?(cell.id) ?? [],
             sourceQuality: trend.sourceQuality,
             language: language
         )
@@ -9272,6 +11285,8 @@ enum ProjectTimeframe: String, CaseIterable, Identifiable {
 
 struct ProjectBoardPanel: View {
     let projectBoard: ProjectBoard?
+    var viewScope: RuntimeViewScope = .codex
+    var breakdownHelpProvider: ((ProjectUsage, ProjectTimeframe) -> String?)? = nil
     let language: WidgetLanguage
     @State private var timeframe: ProjectTimeframe = .recent
 
@@ -9306,17 +11321,26 @@ struct ProjectBoardPanel: View {
                         AnalyticsEmptyState(
                             systemName: "folder.badge.questionmark",
                             title: language.text("暂无项目记录", "No project records"),
-                            detail: language.text("没有可归类的本机 Codex 项目用量。", "No local Codex project usage can be grouped yet.")
+                            detail: language.text(
+                                "没有可归类的本机 \(viewScope.localizedDisplayName(language)) 项目用量。",
+                                "No local \(viewScope.localizedDisplayName(language)) project usage can be grouped yet."
+                            )
                         )
                         .frame(minHeight: 214)
                     } else {
-                        ProjectUsageList(projects: Array(projects.prefix(8)), language: language)
+                        ProjectUsageList(
+                            projects: Array(projects.prefix(8)),
+                            breakdownHelpProvider: { project in
+                                breakdownHelpProvider?(project, timeframe)
+                            },
+                            language: language
+                        )
                     }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
 
-            ProjectActivityOverview(projectBoard: projectBoard, language: language)
+            ProjectActivityOverview(projectBoard: projectBoard, viewScope: viewScope, language: language)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
         }
     }
@@ -9324,6 +11348,7 @@ struct ProjectBoardPanel: View {
 
 struct ProjectActivityOverview: View {
     let projectBoard: ProjectBoard?
+    var viewScope: RuntimeViewScope = .codex
     let language: WidgetLanguage
     @Environment(\.visualTokens) private var visualTokens
 
@@ -9376,7 +11401,10 @@ struct ProjectActivityOverview: View {
                 ) {
                     InfoChip(title: language.text("近 7 天", "7 days"), value: "\(recentProjects.count)")
                         .frame(height: dashboardHeaderControlHeight)
-                        .help(language.text("基于近 7 天本机 Codex 项目活动统计。", "Based on local Codex project activity in the last 7 days."))
+                        .help(language.text(
+                            "基于近 7 天本机 \(viewScope.localizedDisplayName(language)) 项目活动统计。",
+                            "Based on local \(viewScope.localizedDisplayName(language)) project activity in the last 7 days."
+                        ))
                 }
 
                 if recentProjects.isEmpty {
@@ -9439,6 +11467,7 @@ struct ProjectActivityOverview: View {
 
 struct ProjectActivityRow: View {
     let project: ProjectUsage
+    var breakdownHelp: String? = nil
     let language: WidgetLanguage
     @Environment(\.visualTokens) private var visualTokens
 
@@ -9476,7 +11505,15 @@ struct ProjectActivityRow: View {
             RoundedRectangle(cornerRadius: dashboardRowCornerRadius, style: .continuous)
                 .fill(FixedVisualPalette.surfaceTrack.opacity(0.42))
         )
-        .help(project.fullPath.isEmpty ? project.name : project.fullPath)
+        .help(rowHelpText)
+    }
+
+    private var rowHelpText: String {
+        let base = project.fullPath.isEmpty ? project.name : project.fullPath
+        if let breakdownHelp, !breakdownHelp.isEmpty {
+            return "\(base)\n\(breakdownHelp)"
+        }
+        return base
     }
 
     private var projectDetail: String {
@@ -9490,6 +11527,7 @@ struct ProjectActivityRow: View {
 
 struct ProjectUsageList: View {
     let projects: [ProjectUsage]
+    var breakdownHelpProvider: ((ProjectUsage) -> String?)? = nil
     let language: WidgetLanguage
 
     private var maxTokens: Int64 {
@@ -9499,7 +11537,12 @@ struct ProjectUsageList: View {
     var body: some View {
         VStack(spacing: dashboardListRowSpacing) {
             ForEach(projects) { project in
-                ProjectUsageRow(project: project, maxTokens: maxTokens, language: language)
+                ProjectUsageRow(
+                    project: project,
+                    maxTokens: maxTokens,
+                    breakdownHelp: breakdownHelpProvider?(project),
+                    language: language
+                )
             }
         }
     }
@@ -9508,6 +11551,7 @@ struct ProjectUsageList: View {
 struct ProjectUsageRow: View {
     let project: ProjectUsage
     let maxTokens: Int64
+    var breakdownHelp: String? = nil
     let language: WidgetLanguage
     @Environment(\.visualTokens) private var visualTokens
 
@@ -9556,7 +11600,15 @@ struct ProjectUsageRow: View {
             RoundedRectangle(cornerRadius: dashboardRowCornerRadius, style: .continuous)
                 .fill(FixedVisualPalette.surfaceTrack.opacity(0.42))
         )
-        .help(project.fullPath.isEmpty ? project.name : project.fullPath)
+        .help(rowHelpText)
+    }
+
+    private var rowHelpText: String {
+        let base = project.fullPath.isEmpty ? project.name : project.fullPath
+        if let breakdownHelp, !breakdownHelp.isEmpty {
+            return "\(base)\n\(breakdownHelp)"
+        }
+        return base
     }
 
     private var projectDetail: String {
@@ -9918,7 +11970,7 @@ struct DashboardCardHeader<Trailing: View>: View {
     }
 }
 
-private struct DashboardCardHelpButton: View {
+struct DashboardCardHelpButton: View {
     let title: String
     let helpText: String
 
@@ -9974,7 +12026,7 @@ private struct DashboardCardHelpButton: View {
 
 struct TaskBoardColumnView: View {
     let column: TaskColumn
-    let runtimeScope: RuntimeScope
+    let viewScope: RuntimeViewScope
     let language: WidgetLanguage
     let focusedThreadID: String?
     var dataAvailable: Bool = true
@@ -9985,10 +12037,10 @@ struct TaskBoardColumnView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Image(systemName: taskColumnIcon(column.id, runtimeScope: runtimeScope))
+                Image(systemName: taskColumnIcon(column.id, viewScope: viewScope))
                     .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(taskAccentForegroundColor(column.id, runtimeScope: runtimeScope, colorScheme: colorScheme))
-                Text(localizedTaskColumnTitle(column.id, runtimeScope: runtimeScope, language: language))
+                    .foregroundStyle(taskAccentForegroundColor(column.id, viewScope: viewScope, colorScheme: colorScheme))
+                Text(localizedTaskColumnTitle(column.id, viewScope: viewScope, language: language))
                     .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
                 Text(dataAvailable ? "\(column.count)" : "--")
@@ -9998,7 +12050,7 @@ struct TaskBoardColumnView: View {
                 Spacer(minLength: 4)
             }
             .frame(height: dashboardCardHeaderHeight, alignment: .center)
-            .help(localizedTaskColumnHelp(column.id, runtimeScope: runtimeScope, language: language))
+            .help(localizedTaskColumnHelp(column.id, viewScope: viewScope, language: language))
             .accessibilityElement(children: .combine)
 
             if column.items.isEmpty {
@@ -10019,6 +12071,7 @@ struct TaskBoardColumnView: View {
                         item: item,
                         language: language,
                         isFocused: item.threadID != nil && item.threadID == focusedThreadID,
+                        showsRuntimeBadge: viewScope.isAll,
                         onOpenSession: onOpenSession
                     )
                 }
@@ -10035,10 +12088,10 @@ struct TaskBoardColumnView: View {
         .frame(minHeight: 274, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: dashboardCardCornerRadius, style: .continuous)
-                .fill(taskColumnFill(column.id, runtimeScope: runtimeScope))
+                .fill(taskColumnFill(column.id, viewScope: viewScope))
                 .overlay(
                     RoundedRectangle(cornerRadius: dashboardCardCornerRadius, style: .continuous)
-                        .strokeBorder(taskAccentColor(column.id, runtimeScope: runtimeScope).opacity(0.12), lineWidth: 0.8)
+                        .strokeBorder(taskAccentColor(column.id, viewScope: viewScope).opacity(0.12), lineWidth: 0.8)
                 )
         )
     }
@@ -10048,6 +12101,8 @@ struct TaskIssueCard: View {
     let item: TaskItem
     let language: WidgetLanguage
     let isFocused: Bool
+    var showsRuntimeBadge: Bool = false
+    var hidesWorkspaceDetail: Bool = false
     let onOpenSession: (String) -> Bool
     @Environment(\.visualTokens) private var visualTokens
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -10085,28 +12140,30 @@ struct TaskIssueCard: View {
     }
 
     private var cardSurface: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: hidesWorkspaceDetail ? 5 : 6) {
             Text(item.title)
                 .font(.system(size: 11, weight: .semibold))
                 .lineLimit(2)
                 .minimumScaleFactor(0.9)
-                .frame(minHeight: 28, alignment: .topLeading)
+                .frame(minHeight: hidesWorkspaceDetail ? 16 : 28, alignment: .topLeading)
 
-            HStack(spacing: 5) {
-                if !item.detail.isEmpty {
-                    Text(localizedTaskDetail(item.detail, language: language))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+            if !hidesWorkspaceDetail {
+                HStack(spacing: 5) {
+                    if !item.detail.isEmpty {
+                        Text(localizedTaskDetail(item.detail, language: language))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    Spacer(minLength: 4)
+                    if let timeText = localizedTaskTime(item, language: language) {
+                        Text(timeText)
+                            .lineLimit(1)
+                    }
                 }
-                Spacer(minLength: 4)
-                if let timeText = localizedTaskTime(item, language: language) {
-                    Text(timeText)
-                        .lineLimit(1)
-                }
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(height: 13)
             }
-            .font(.system(size: 9, weight: .medium))
-            .foregroundStyle(.secondary)
-            .frame(height: 13)
 
             if sessionOpenFailed {
                 Text(language.text("无法打开 Codex Session", "Could not open Codex session"))
@@ -10115,22 +12172,41 @@ struct TaskIssueCard: View {
             }
 
             HStack(spacing: 5) {
+                if showsRuntimeBadge {
+                    RuntimeLogoView(scope: item.sourceKind.runtimeScope, size: 12)
+                }
                 TaskChip(
                     text: localizedTaskState(item, language: language),
                     displayState: item.displayState
                 )
                 Spacer(minLength: 4)
-                Text(item.code)
-                    .font(.system(size: 8, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                if let tokens = item.tokens, tokens > 0 {
-                    Text(formatTokens(tokens))
-                        .font(.system(size: 8, weight: .medium, design: .rounded))
+                if hidesWorkspaceDetail {
+                    if let tokens = item.tokens, tokens > 0 {
+                        Text(formatTokens(tokens))
+                            .font(.system(size: 8.5, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
+                    if let timeText = localizedTaskTime(item, language: language) {
+                        Text(timeText)
+                            .font(.system(size: 8.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                } else {
+                    Text(item.code)
+                        .font(.system(size: 8, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
+                    if let tokens = item.tokens, tokens > 0 {
+                        Text(formatTokens(tokens))
+                            .font(.system(size: 8, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
                 }
             }
         }
@@ -10182,7 +12258,7 @@ struct TaskIssueCard: View {
     private var taskCardHelp: String {
         var lines = [item.title]
         if !item.detail.isEmpty { lines.append(localizedTaskDetail(item.detail, language: language)) }
-        lines.append(localizedTaskStateBasis(item.stateBasis, language: language))
+        lines.append(localizedTaskStateBasis(item.stateBasis, sourceKind: item.sourceKind, language: language))
         if canOpenSession { lines.append(language.text("点击在 Codex 中打开", "Click to open in Codex")) }
         return lines.joined(separator: "\n")
     }
@@ -10361,6 +12437,10 @@ enum FixedVisualPalette {
         return colorScheme == .dark ? Color.black.opacity(0.080) : Color.white.opacity(0.100)
     }
 
+    static func fullScreenWindowBackground(_ colorScheme: ColorScheme) -> Color {
+        Color(nsColor: .windowBackgroundColor)
+    }
+
     static func sectionFill(_ colorScheme: ColorScheme, reduceTransparency: Bool = false) -> Color {
         if reduceTransparency {
             return Color(nsColor: .controlBackgroundColor).opacity(0.96)
@@ -10433,12 +12513,200 @@ enum FixedVisualPalette {
     static func statusDangerStroke(_ colorScheme: ColorScheme) -> Color {
         statusDanger.opacity(colorScheme == .dark ? 0.34 : 0.24)
     }
+
+    static func titlebarDivider(_ colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.12)
+    }
+
+    static func flagshipSheenColors(_ colorScheme: ColorScheme) -> (gold: Color, ivory: Color, companionLine: Color) {
+        if colorScheme == .dark {
+            return (
+                gold: Color(red: 0.961, green: 0.780, blue: 0.420),
+                ivory: Color(red: 1.000, green: 0.965, blue: 0.855),
+                companionLine: Color(red: 1.000, green: 0.957, blue: 0.820).opacity(0.32)
+            )
+        }
+        return (
+            gold: Color(red: 0.851, green: 0.608, blue: 0.071),
+            ivory: Color(red: 1.000, green: 0.988, blue: 0.937),
+            companionLine: Color.white.opacity(0.60)
+        )
+    }
+
+    static func runtimeTierGhostPalette(
+        for level: RuntimeTierVisualLevel,
+        colorScheme: ColorScheme,
+        selected: Bool,
+        increasedContrast: Bool = false
+    ) -> RuntimeTierGhostPalette {
+        let isDark = colorScheme == .dark
+        let borderBoost: Double = increasedContrast ? 0.16 : 0.0
+
+        switch level {
+        case .flagship:
+            let goldHi = Color(red: 0.961, green: 0.780, blue: 0.420)   // #F5C76B
+            let goldDeep = Color(red: 0.808, green: 0.545, blue: 0.086) // #CE8B16
+            let goldLightInk = Color(red: 0.541, green: 0.329, blue: 0.000) // #8A5400
+            let goldLightName = Color(red: 0.290, green: 0.176, blue: 0.000)
+            let goldCream = Color(red: 1.000, green: 0.973, blue: 0.882)
+            return RuntimeTierGhostPalette(
+                backgroundColors: isDark
+                    ? [goldHi.opacity(selected ? 0.30 : 0.17), goldDeep.opacity(selected ? 0.16 : 0.07), goldHi.opacity(selected ? 0.24 : 0.14)]
+                    : [goldDeep.opacity(selected ? 0.26 : 0.15), goldCream.opacity(selected ? 0.78 : 0.54), goldDeep.opacity(selected ? 0.21 : 0.12)],
+                borderColor: isDark
+                    ? goldHi.opacity(min(1, (selected ? 0.88 : 0.46) + borderBoost))
+                    : goldLightInk.opacity(min(1, (selected ? 0.85 : 0.44) + borderBoost)),
+                glowColor: isDark ? goldHi.opacity(0.28) : goldDeep.opacity(0.22),
+                nameColor: isDark ? Color(red: 1.0, green: 0.973, blue: 0.910).opacity(selected ? 0.98 : 0.90) : goldLightName.opacity(selected ? 0.96 : 0.86),
+                accentColor: isDark ? Color(red: 0.980, green: 0.839, blue: 0.537) : goldLightInk,
+                artworkPrimary: isDark ? Color(red: 0.992, green: 0.878, blue: 0.580).opacity(selected ? 0.34 : 0.22) : goldDeep.opacity(selected ? 0.24 : 0.17),
+                artworkSecondary: isDark ? Color(red: 1.0, green: 0.945, blue: 0.761).opacity(selected ? 0.58 : 0.40) : goldLightInk.opacity(selected ? 0.40 : 0.28),
+                topHighlight: Color.white.opacity(isDark ? (selected ? 0.30 : 0.10) : (selected ? 0.75 : 0.45))
+            )
+
+        case .high:
+            let violetHi = Color(red: 0.655, green: 0.545, blue: 0.980) // #A78BFA
+            let violetDeep = Color(red: 0.486, green: 0.302, blue: 1.000) // #7C4DFF
+            let violetLightInk = Color(red: 0.357, green: 0.157, blue: 0.784) // #5B28C8
+            let violetLightName = Color(red: 0.180, green: 0.063, blue: 0.396)
+            let violetTint = Color(red: 0.961, green: 0.953, blue: 1.000)
+            return RuntimeTierGhostPalette(
+                backgroundColors: isDark
+                    ? [violetHi.opacity(selected ? 0.30 : 0.17), violetDeep.opacity(selected ? 0.17 : 0.07), violetHi.opacity(selected ? 0.24 : 0.13)]
+                    : [violetDeep.opacity(selected ? 0.22 : 0.13), violetTint.opacity(selected ? 0.80 : 0.56), violetDeep.opacity(selected ? 0.19 : 0.11)],
+                borderColor: isDark
+                    ? violetHi.opacity(min(1, (selected ? 0.86 : 0.44) + borderBoost))
+                    : violetLightInk.opacity(min(1, (selected ? 0.80 : 0.38) + borderBoost)),
+                glowColor: isDark ? violetHi.opacity(0.26) : violetDeep.opacity(0.18),
+                nameColor: isDark ? Color(red: 0.965, green: 0.949, blue: 1.0).opacity(selected ? 0.98 : 0.90) : violetLightName.opacity(selected ? 0.96 : 0.86),
+                accentColor: isDark ? Color(red: 0.867, green: 0.816, blue: 1.0) : violetLightInk,
+                artworkPrimary: isDark ? violetHi.opacity(selected ? 0.30 : 0.19) : violetDeep.opacity(selected ? 0.20 : 0.14),
+                artworkSecondary: isDark ? Color(red: 0.867, green: 0.816, blue: 1.0).opacity(selected ? 0.44 : 0.28) : violetLightInk.opacity(selected ? 0.30 : 0.22),
+                topHighlight: Color.white.opacity(isDark ? (selected ? 0.28 : 0.10) : (selected ? 0.72 : 0.42))
+            )
+
+        case .standard:
+            let blueHi = Color(red: 0.376, green: 0.647, blue: 0.980)   // #60A5FA
+            let blueDeep = Color(red: 0.157, green: 0.400, blue: 0.969) // #2866F7
+            let blueLightInk = Color(red: 0.114, green: 0.306, blue: 0.847) // #1D4ED8
+            let blueLightName = Color(red: 0.090, green: 0.145, blue: 0.329)
+            let blueTint = Color(red: 0.937, green: 0.965, blue: 1.000)
+            return RuntimeTierGhostPalette(
+                backgroundColors: isDark
+                    ? [blueHi.opacity(selected ? 0.28 : 0.15), blueDeep.opacity(selected ? 0.16 : 0.06), blueHi.opacity(selected ? 0.22 : 0.11)]
+                    : [blueDeep.opacity(selected ? 0.21 : 0.11), blueTint.opacity(selected ? 0.82 : 0.56), blueDeep.opacity(selected ? 0.17 : 0.09)],
+                borderColor: isDark
+                    ? blueHi.opacity(min(1, (selected ? 0.84 : 0.40) + borderBoost))
+                    : blueLightInk.opacity(min(1, (selected ? 0.80 : 0.36) + borderBoost)),
+                glowColor: isDark ? blueHi.opacity(0.24) : blueDeep.opacity(0.18),
+                nameColor: isDark ? Color(red: 0.933, green: 0.965, blue: 1.0).opacity(selected ? 0.98 : 0.88) : blueLightName.opacity(selected ? 0.96 : 0.86),
+                accentColor: isDark ? Color(red: 0.576, green: 0.773, blue: 0.992) : blueLightInk,
+                artworkPrimary: isDark ? blueHi.opacity(selected ? 0.25 : 0.16) : blueDeep.opacity(selected ? 0.16 : 0.11),
+                artworkSecondary: isDark ? Color(red: 0.576, green: 0.773, blue: 0.992).opacity(selected ? 0.40 : 0.26) : blueLightInk.opacity(selected ? 0.26 : 0.19),
+                topHighlight: Color.white.opacity(isDark ? (selected ? 0.26 : 0.09) : (selected ? 0.72 : 0.42))
+            )
+
+        case .organization:
+            let slateHi = Color(red: 0.796, green: 0.835, blue: 0.882)  // #CBD5E1
+            let slateMid = Color(red: 0.580, green: 0.639, blue: 0.722) // #94A3B8
+            let slateDark = Color(red: 0.278, green: 0.333, blue: 0.412) // #475569
+            let slateLightInk = Color(red: 0.200, green: 0.255, blue: 0.333)
+            let slateTint = Color(red: 0.973, green: 0.980, blue: 0.988)
+            return RuntimeTierGhostPalette(
+                backgroundColors: isDark
+                    ? [slateMid.opacity(selected ? 0.28 : 0.15), slateDark.opacity(selected ? 0.18 : 0.08), slateHi.opacity(selected ? 0.22 : 0.13)]
+                    : [slateDark.opacity(selected ? 0.20 : 0.10), slateTint.opacity(selected ? 0.86 : 0.62), slateDark.opacity(selected ? 0.16 : 0.09)],
+                borderColor: isDark
+                    ? slateHi.opacity(min(1, (selected ? 0.78 : 0.36) + borderBoost))
+                    : slateDark.opacity(min(1, (selected ? 0.78 : 0.34) + borderBoost)),
+                glowColor: isDark ? slateMid.opacity(0.22) : slateDark.opacity(0.14),
+                nameColor: isDark ? Color(red: 0.945, green: 0.961, blue: 0.976).opacity(selected ? 0.98 : 0.88) : Color(red: 0.059, green: 0.090, blue: 0.165).opacity(selected ? 0.96 : 0.84),
+                accentColor: isDark ? slateHi : slateLightInk,
+                artworkPrimary: isDark ? slateHi.opacity(selected ? 0.26 : 0.18) : slateDark.opacity(selected ? 0.20 : 0.14),
+                artworkSecondary: isDark ? slateHi.opacity(selected ? 0.18 : 0.11) : slateDark.opacity(selected ? 0.14 : 0.09),
+                topHighlight: Color.white.opacity(isDark ? (selected ? 0.24 : 0.08) : (selected ? 0.72 : 0.42))
+            )
+
+        case .enterprise:
+            let cyanHi = Color(red: 0.369, green: 0.918, blue: 0.831)   // #5EEAD4
+            let cyanDeep = Color(red: 0.051, green: 0.580, blue: 0.533) // #0D9488
+            let cyanLightInk = Color(red: 0.059, green: 0.416, blue: 0.384)
+            let cyanTint = Color(red: 0.941, green: 0.992, blue: 0.980)
+            let slateMid = Color(red: 0.580, green: 0.639, blue: 0.722)
+            return RuntimeTierGhostPalette(
+                backgroundColors: isDark
+                    ? [cyanHi.opacity(selected ? 0.26 : 0.14), slateMid.opacity(selected ? 0.16 : 0.08), cyanHi.opacity(selected ? 0.20 : 0.12)]
+                    : [cyanDeep.opacity(selected ? 0.21 : 0.11), cyanTint.opacity(selected ? 0.78 : 0.60), cyanDeep.opacity(selected ? 0.16 : 0.09)],
+                borderColor: isDark
+                    ? cyanHi.opacity(min(1, (selected ? 0.82 : 0.40) + borderBoost))
+                    : cyanDeep.opacity(min(1, (selected ? 0.82 : 0.38) + borderBoost)),
+                glowColor: isDark ? cyanHi.opacity(0.22) : cyanDeep.opacity(0.16),
+                nameColor: isDark ? Color(red: 0.941, green: 0.992, blue: 0.980).opacity(selected ? 0.98 : 0.88) : Color(red: 0.075, green: 0.306, blue: 0.290).opacity(selected ? 0.96 : 0.86),
+                accentColor: isDark ? Color(red: 0.600, green: 0.965, blue: 0.894) : cyanLightInk,
+                artworkPrimary: isDark ? cyanHi.opacity(selected ? 0.28 : 0.20) : cyanDeep.opacity(selected ? 0.22 : 0.16),
+                artworkSecondary: isDark ? cyanHi.opacity(selected ? 0.18 : 0.12) : cyanDeep.opacity(selected ? 0.14 : 0.10),
+                topHighlight: Color.white.opacity(isDark ? (selected ? 0.26 : 0.09) : (selected ? 0.72 : 0.42))
+            )
+
+        case .metered:
+            let tealHi = Color(red: 0.176, green: 0.831, blue: 0.749)   // #2DD4BF
+            let tealDeep = Color(red: 0.051, green: 0.580, blue: 0.533) // #0D9488
+            let tealLightInk = Color(red: 0.059, green: 0.431, blue: 0.400)
+            return RuntimeTierGhostPalette(
+                backgroundColors: isDark
+                    ? [tealHi.opacity(selected ? 0.22 : 0.10), tealDeep.opacity(selected ? 0.12 : 0.04)]
+                    : [tealDeep.opacity(selected ? 0.18 : 0.08), Color.white.opacity(selected ? 0.78 : 0.54)],
+                borderColor: isDark
+                    ? tealHi.opacity(min(1, (selected ? 0.84 : 0.42) + borderBoost))
+                    : tealDeep.opacity(min(1, (selected ? 0.84 : 0.44) + borderBoost)),
+                glowColor: isDark ? tealHi.opacity(0.20) : tealDeep.opacity(0.15),
+                nameColor: isDark ? Color(red: 0.918, green: 0.992, blue: 0.976).opacity(selected ? 0.98 : 0.88) : Color(red: 0.067, green: 0.369, blue: 0.349).opacity(selected ? 0.96 : 0.86),
+                accentColor: isDark ? Color(red: 0.369, green: 0.918, blue: 0.831) : tealLightInk,
+                artworkPrimary: isDark ? Color(red: 0.369, green: 0.918, blue: 0.831).opacity(selected ? 0.42 : 0.30) : tealDeep.opacity(selected ? 0.34 : 0.24),
+                artworkSecondary: Color.clear,
+                topHighlight: Color.white.opacity(isDark ? (selected ? 0.20 : 0.06) : (selected ? 0.65 : 0.35))
+            )
+
+        case .free, .unclassified:
+            return RuntimeTierGhostPalette(
+                backgroundColors: isDark
+                    ? [Color.white.opacity(selected ? 0.16 : 0.055), Color.white.opacity(selected ? 0.12 : 0.04)]
+                    : [selected ? Color.black.opacity(0.085) : Color.white.opacity(0.54), selected ? Color.black.opacity(0.065) : Color.white.opacity(0.46)],
+                borderColor: isDark
+                    ? Color.white.opacity(min(1, (selected ? 0.32 : 0.13) + borderBoost))
+                    : Color.black.opacity(min(1, (selected ? 0.24 : 0.10) + borderBoost)),
+                glowColor: isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05),
+                nameColor: isDark ? Color.white.opacity(selected ? 0.95 : 0.72) : Color.black.opacity(selected ? 0.90 : 0.66),
+                accentColor: isDark ? Color(red: 0.580, green: 0.639, blue: 0.722) : Color(red: 0.322, green: 0.376, blue: 0.455),
+                artworkPrimary: Color.clear,
+                artworkSecondary: Color.clear,
+                topHighlight: Color.white.opacity(isDark ? (selected ? 0.18 : 0.06) : (selected ? 0.55 : 0.35))
+            )
+        }
+    }
+}
+
+struct RuntimeTierGhostPalette {
+    let backgroundColors: [Color]
+    let borderColor: Color
+    let glowColor: Color
+    let nameColor: Color
+    let accentColor: Color
+    let artworkPrimary: Color
+    let artworkSecondary: Color
+    let topHighlight: Color
 }
 
 private let dashboardGridSpacing: CGFloat = 10
-private let dashboardCardPadding: CGFloat = 10
-private let dashboardCardCornerRadius: CGFloat = 10
-private let dashboardCardHeaderHeight: CGFloat = 28
+let dashboardCardPadding: CGFloat = 10
+let dashboardCardCornerRadius: CGFloat = 10
+let overviewVisualCanvasHeight: CGFloat = 145
+let overviewColumnVerticalSpacing: CGFloat = 10
+let overviewBottomBandHeight: CGFloat = 93
+let overviewFactRowSpacing: CGFloat = 5
+let overviewFactTileHeight: CGFloat = 44
+let overviewContentHeight: CGFloat = overviewVisualCanvasHeight + overviewColumnVerticalSpacing + overviewBottomBandHeight
+let dashboardCardHeaderHeight: CGFloat = 28
 private let dashboardCardHeaderSpacing: CGFloat = 8
 private let dashboardCardContentSpacing: CGFloat = 8
 private let dashboardHeaderControlHeight: CGFloat = 24
@@ -10488,11 +12756,15 @@ private let usageHeatmapMonthLabelHeight: CGFloat = 16
 private let heatmapCellSize: CGFloat = 10
 private let chartTooltipWidth: CGFloat = 188
 
-func runtimeStatusPopoverHeight(for runtimeCount: Int, hasAttention: Bool) -> CGFloat {
-    if runtimeCount <= 1 {
-        return hasAttention ? 302 : 246
-    }
-    return hasAttention ? 430 : 374
+func runtimeStatusPopoverHeight(
+    for runtimeCount: Int,
+    hasAttention: Bool,
+    showsCodexLauncherStrip: Bool = false,
+    showsAllSummaryStrip: Bool = false
+) -> CGFloat {
+    let count = max(1, runtimeCount)
+    let base: CGFloat = 246 + CGFloat(count - 1) * 128 + (hasAttention ? 56 : 0)
+    return base + (showsCodexLauncherStrip ? 54 : 0) + (showsAllSummaryStrip ? 65 : 0)
 }
 
 enum ChartTooltipLayout {
@@ -10722,10 +12994,14 @@ private func formatCompactUSD(_ value: Double?) -> String {
     guard let value else { return "--" }
     let absValue = abs(value)
     if absValue >= 1_000_000 {
-        return String(format: "$%.1fM", value / 1_000_000)
+        let millions = value / 1_000_000
+        let isWhole = abs(millions - millions.rounded()) < 0.05
+        return isWhole ? String(format: "$%.0fM", millions) : String(format: "$%.1fM", millions)
     }
     if absValue >= 10_000 {
-        return String(format: "$%.1fK", value / 1_000)
+        let thousands = value / 1_000
+        let isWhole = abs(thousands - thousands.rounded()) < 0.05
+        return isWhole ? String(format: "$%.0fK", thousands) : String(format: "$%.1fK", thousands)
     }
     if absValue >= 1_000 {
         return String(format: "$%.0f", value)
@@ -10815,7 +13091,7 @@ private func localizedToolCategory(_ category: String, language: WidgetLanguage)
     }
 }
 
-private func taskAccentColor(_ kind: TaskColumnKind, runtimeScope: RuntimeScope) -> Color {
+func taskAccentColor(_ kind: TaskColumnKind, viewScope: RuntimeViewScope) -> Color {
     switch kind {
     case .active:
         return FixedVisualPalette.statusWarning
@@ -10824,18 +13100,18 @@ private func taskAccentColor(_ kind: TaskColumnKind, runtimeScope: RuntimeScope)
     case .scheduled:
         return FixedVisualPalette.statusScheduled
     case .done:
-        return runtimeScope == .codex
-            ? FixedVisualPalette.statusNeutral
-            : FixedVisualPalette.statusSuccess
+        return (viewScope == .claudeCode || viewScope == .all)
+            ? FixedVisualPalette.statusSuccess
+            : FixedVisualPalette.statusNeutral
     }
 }
 
-private func taskAccentForegroundColor(
+func taskAccentForegroundColor(
     _ kind: TaskColumnKind,
-    runtimeScope: RuntimeScope,
+    viewScope: RuntimeViewScope,
     colorScheme: ColorScheme
 ) -> Color {
-    guard colorScheme == .light else { return taskAccentColor(kind, runtimeScope: runtimeScope) }
+    guard colorScheme == .light else { return taskAccentColor(kind, viewScope: viewScope) }
     switch kind {
     case .active:
         return FixedVisualPalette.statusWarningLightText
@@ -10844,17 +13120,17 @@ private func taskAccentForegroundColor(
     case .scheduled:
         return FixedVisualPalette.statusScheduledLightText
     case .done:
-        return runtimeScope == .codex
-            ? FixedVisualPalette.statusNeutralLightText
-            : FixedVisualPalette.statusSuccessLightText
+        return (viewScope == .claudeCode || viewScope == .all)
+            ? FixedVisualPalette.statusSuccessLightText
+            : FixedVisualPalette.statusNeutralLightText
     }
 }
 
-private func taskColumnFill(_ kind: TaskColumnKind, runtimeScope: RuntimeScope) -> Color {
-    taskAccentColor(kind, runtimeScope: runtimeScope).opacity(0.065)
+func taskColumnFill(_ kind: TaskColumnKind, viewScope: RuntimeViewScope) -> Color {
+    taskAccentColor(kind, viewScope: viewScope).opacity(0.065)
 }
 
-private func taskColumnIcon(_ kind: TaskColumnKind, runtimeScope: RuntimeScope) -> String {
+private func taskColumnIcon(_ kind: TaskColumnKind, viewScope: RuntimeViewScope) -> String {
     switch kind {
     case .active:
         return "record.circle"
@@ -10863,67 +13139,131 @@ private func taskColumnIcon(_ kind: TaskColumnKind, runtimeScope: RuntimeScope) 
     case .scheduled:
         return "clock"
     case .done:
-        return runtimeScope == .codex ? "archivebox.fill" : "checkmark.circle.fill"
+        return (viewScope == .claudeCode || viewScope == .all) ? "checkmark.circle.fill" : "archivebox.fill"
     }
 }
 
 private func localizedTaskColumnTitle(
     _ kind: TaskColumnKind,
-    runtimeScope: RuntimeScope,
+    viewScope: RuntimeViewScope,
     language: WidgetLanguage
 ) -> String {
-    switch kind {
-    case .active:
-        return runtimeScope == .codex
-            ? language.text("最近活跃", "Recent")
-            : language.text("进行中", "Active")
-    case .pending:
-        return runtimeScope == .codex
-            ? language.text("待继续", "To continue")
-            : language.text("待处理", "Pending")
-    case .scheduled:
-        return runtimeScope == .codex
-            ? language.text("定时", "Scheduled")
-            : language.text("计划中", "Planned")
-    case .done:
-        return runtimeScope == .codex
-            ? language.text("今日归档", "Archived today")
-            : language.text("已完成", "Completed")
+    switch (viewScope, kind) {
+    case (.all, .active):
+        return language.text("进行/活跃", "Active")
+    case (.all, .pending):
+        return language.text("待继续", "Pending")
+    case (.all, .scheduled):
+        return language.text("定时/计划", "Scheduled")
+    case (.all, .done):
+        return language.text("今日完成/归档", "Done today")
+    case (.codex, .active):
+        return language.text("最近活跃", "Recent")
+    case (.codex, .pending):
+        return language.text("待继续", "To continue")
+    case (.codex, .scheduled):
+        return language.text("定时", "Scheduled")
+    case (.codex, .done):
+        return language.text("今日归档", "Archived today")
+    case (.claudeCode, .active):
+        return language.text("进行中", "Active")
+    case (.claudeCode, .pending):
+        return language.text("待处理", "Pending")
+    case (.claudeCode, .scheduled):
+        return language.text("计划中", "Planned")
+    case (.claudeCode, .done):
+        return language.text("已完成", "Completed")
+    case (.antigravity, .active):
+        return language.text("运行中", "Running")
+    case (.antigravity, .pending):
+        return language.text("待继续", "To continue")
+    case (.antigravity, .scheduled):
+        return language.text("定时", "Scheduled")
+    case (.antigravity, .done):
+        return language.text("今日归档", "Archived today")
     }
 }
 
 private func localizedTaskColumnHelp(
     _ kind: TaskColumnKind,
-    runtimeScope: RuntimeScope,
+    viewScope: RuntimeViewScope,
     language: WidgetLanguage
 ) -> String {
-    if runtimeScope == .claudeCode {
+    switch viewScope {
+    case .all:
+        switch kind {
+        case .active:
+            return language.text(
+                "合并所有可见 Runtime 中正在运行或近期活跃的任务，卡片图标标注来源。",
+                "Merged active and recently running tasks across all visible runtimes, badged by source."
+            )
+        case .pending:
+            return language.text(
+                "合并所有可见 Runtime 中待继续或待处理的事项。",
+                "Merged pending and idle tasks across all visible runtimes."
+            )
+        case .scheduled:
+            return language.text(
+                "合并所有可见 Runtime 中的定时与计划任务，按最近触发时间排序。",
+                "Merged scheduled and planned tasks across all visible runtimes, sorted by next run."
+            )
+        case .done:
+            return language.text(
+                "合并今日在各可见 Runtime 中完成或归档的事项。",
+                "Merged tasks completed or archived today across all visible runtimes."
+            )
+        }
+    case .claudeCode:
         return language.text(
             "状态来自本机 Claude Code task 记录。",
             "Status comes from local Claude Code task records."
         )
-    }
-    switch kind {
-    case .active:
-        return language.text(
-            "最近 2 小时有本地活动，不代表任务仍在执行。",
-            "Local activity in the last 2 hours; this does not mean the task is still running."
-        )
-    case .pending:
-        return language.text(
-            "今天未归档、但最近 2 小时没有活动的 Session。",
-            "Today's unarchived sessions without activity in the last 2 hours."
-        )
-    case .scheduled:
-        return language.text(
-            "来自本机启用中的 Codex automation 配置。",
-            "From enabled local Codex automation configurations."
-        )
-    case .done:
-        return language.text(
-            "今天归档的 Codex Session，不代表任务结果成功。",
-            "Codex sessions archived today; this does not imply a successful result."
-        )
+    case .antigravity:
+        switch kind {
+        case .active:
+            return language.text(
+                "来自本机 Antigravity 会话状态（运行中或等待完成），不包含子代理会话。",
+                "From local Antigravity conversation status (running or awaiting completion), excluding subagent sessions."
+            )
+        case .pending:
+            return language.text(
+                "今天未归档且当前空闲的 Antigravity 主会话。",
+                "Today's unarchived idle Antigravity main conversations."
+            )
+        case .scheduled:
+            return language.text(
+                "Antigravity 暂未提供本地定时任务配置。",
+                "Antigravity does not expose local scheduled task configurations yet."
+            )
+        case .done:
+            return language.text(
+                "今天归档的 Antigravity 主会话，不代表任务结果成功。",
+                "Antigravity main conversations archived today; this does not imply a successful result."
+            )
+        }
+    case .codex:
+        switch kind {
+        case .active:
+            return language.text(
+                "最近 2 小时有本地活动，不代表任务仍在执行。",
+                "Local activity in the last 2 hours; this does not mean the task is still running."
+            )
+        case .pending:
+            return language.text(
+                "今天未归档、但最近 2 小时没有活动的 Session。",
+                "Today's unarchived sessions without activity in the last 2 hours."
+            )
+        case .scheduled:
+            return language.text(
+                "来自本机启用中的 Codex automation 配置。",
+                "From enabled local Codex automation configurations."
+            )
+        case .done:
+            return language.text(
+                "今天归档的 Codex Session，不代表任务结果成功。",
+                "Codex sessions archived today; this does not imply a successful result."
+            )
+        }
     }
 }
 
@@ -10999,7 +13339,35 @@ private func localizedTaskState(_ item: TaskItem, language: WidgetLanguage) -> S
     }
 }
 
-private func localizedTaskStateBasis(_ basis: TaskStateBasis, language: WidgetLanguage) -> String {
+private func localizedTaskStateBasis(
+    _ basis: TaskStateBasis,
+    sourceKind: TaskSourceKind? = nil,
+    language: WidgetLanguage
+) -> String {
+    if sourceKind == .antigravityConversation {
+        switch basis {
+        case .explicit:
+            return language.text(
+                "依据：本机 Antigravity 会话状态（只读快照）。",
+                "Basis: local Antigravity conversation status (read-only snapshot)."
+            )
+        case .archive:
+            return language.text(
+                "依据：本机 Antigravity 会话今天已归档；不代表成功。",
+                "Basis: the local Antigravity conversation was archived today; this does not imply success."
+            )
+        case .activityWindow:
+            return language.text(
+                "依据：本机 Antigravity 会话最近更新时间。",
+                "Basis: local Antigravity conversation update time."
+            )
+        case .scheduleConfig:
+            return language.text(
+                "依据：本机任务调度配置。",
+                "Basis: local schedule configuration."
+            )
+        }
+    }
     switch basis {
     case .activityWindow:
         return language.text(
@@ -11057,6 +13425,11 @@ private func localizedTaskTime(_ item: TaskItem, language: WidgetLanguage) -> St
 private func localizedReaderMessage(_ message: String, language: WidgetLanguage) -> String {
     guard !language.isChinese else { return message }
     if message == "正在读取 codexU 数据" { return "Reading codexU data" }
+    if message.contains("未检测到 agy CLI") { return "agy CLI not found" }
+    if message.contains("当前套餐无 5h/7d 独立配额桶") { return "No separate 5h/7d quota buckets on this plan" }
+    if message.contains("agy usage 超时") { return "agy usage timed out" }
+    if message.contains("agy usage 执行失败") { return "agy usage failed" }
+    if message.contains("暂无 Antigravity 本机用量记录") { return "No local Antigravity usage records yet" }
     if message.contains("未找到 codex") { return "Codex executable not found" }
     if message.contains("app-server 启动失败") { return "Failed to start app-server" }
     if message.contains("app-server 响应超时") { return "app-server response timed out" }
@@ -11108,7 +13481,7 @@ private func timeOnly(_ date: Date, language: WidgetLanguage = .zh) -> String {
     return formatter.string(from: date)
 }
 
-private func resetDateTime(_ date: Date, language: WidgetLanguage = .zh) -> String {
+func resetDateTime(_ date: Date, language: WidgetLanguage = .zh) -> String {
     if Calendar.current.isDateInToday(date) {
         return timeOnly(date, language: language)
     }
@@ -11149,11 +13522,17 @@ private func firstExecutablePath(_ paths: [String]) -> String? {
 }
 
 final class DraggableHostingView<Content: View>: NSHostingView<Content> {
-    override var mouseDownCanMoveWindow: Bool { true }
+    override var mouseDownCanMoveWindow: Bool {
+        !(window?.styleMask.contains(.fullScreen) ?? false)
+    }
 }
 
 final class GlassHostingContainer<Content: View>: NSView {
     private let cornerRadius: CGFloat
+    private var visualEffectView: NSVisualEffectView?
+#if compiler(>=6.2) && CODEXU_HAS_LIQUID_GLASS
+    private var glassEffectViewBox: NSView?
+#endif
 
     init(rootView: Content, cornerRadius: CGFloat) {
         self.cornerRadius = cornerRadius
@@ -11175,12 +13554,30 @@ final class GlassHostingContainer<Content: View>: NSView {
             glass.tintColor = nil
             glass.contentView = host
             addSubview(glass)
+            glassEffectViewBox = glass
         } else {
             installMaterialFallback(host: host)
         }
 #else
         installMaterialFallback(host: host)
 #endif
+    }
+
+    func setFullScreen(_ isFullScreen: Bool) {
+        let effectiveRadius: CGFloat = isFullScreen ? 0 : cornerRadius
+        layer?.cornerRadius = effectiveRadius
+
+#if compiler(>=6.2) && CODEXU_HAS_LIQUID_GLASS
+        if #available(macOS 26.0, *), let glass = glassEffectViewBox as? NSGlassEffectView {
+            glass.cornerRadius = effectiveRadius
+        }
+#endif
+        if let material = visualEffectView {
+            material.layer?.cornerRadius = effectiveRadius
+            material.layer?.masksToBounds = !isFullScreen
+            material.blendingMode = isFullScreen ? .withinWindow : .behindWindow
+            material.material = isFullScreen ? .underWindowBackground : .hudWindow
+        }
     }
 
     private func installMaterialFallback(host: NSView) {
@@ -11194,13 +13591,16 @@ final class GlassHostingContainer<Content: View>: NSView {
         material.layer?.masksToBounds = true
         material.addSubview(host)
         addSubview(material)
+        visualEffectView = material
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override var mouseDownCanMoveWindow: Bool { true }
+    override var mouseDownCanMoveWindow: Bool {
+        !(window?.styleMask.contains(.fullScreen) ?? false)
+    }
 }
 
 final class MainAppWindow: NSWindow {
@@ -11220,7 +13620,7 @@ final class MainAppWindow: NSWindow {
         hasShadow = true
         isMovableByWindowBackground = true
         acceptsMouseMovedEvents = true
-        collectionBehavior = [.fullScreenAuxiliary]
+        collectionBehavior = [.fullScreenPrimary]
     }
 }
 
@@ -11230,9 +13630,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     private let paletteCatalog = PaletteCatalog.loadFromMainBundle()
     private lazy var settings = AppSettings(paletteCatalog: paletteCatalog)
     private lazy var updateStore = AppUpdateStore(settings: settings)
+    private lazy var codexReaderStore = CodexReaderStore(settings: settings)
+    private let windowPresentationState = WindowPresentationState()
     private var window: MainAppWindow?
+    private var mainWindowGlassContainer: GlassHostingContainer<UsageWidgetView>?
+    private var isMainWindowFullScreenOrTransitioning = false
+    private var pendingHideMainWindowAfterExitFullScreen = false
     private var settingsWindow: NSWindow?
     private var paletteLibraryWindow: NSWindow?
+    private var codexReaderGalleryWindow: NSWindow?
+    private var updatePromptWindow: NSWindow?
     private var titlebarToolbarController: NSTitlebarAccessoryViewController?
     private var statusItem: NSStatusItem?
     private var statusPopover: NSPopover?
@@ -11253,6 +13660,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         settings.themeMode.applyAppearance()
         setupMainMenu()
         debugLog("app launched bundle=\(Bundle.main.bundlePath)")
+
+        store.onSelectedViewScopeChanged = { [weak self] viewScope in
+            self?.settings.persistSelectedRuntimeViewScope(viewScope)
+        }
+        store.onDetectedRuntimesRefreshed = { [weak self] detected in
+            self?.settings.refreshDetectedRuntimeScopes(detected)
+        }
+        store.updateVisibleRuntimeScopes(
+            settings.visibleRuntimeScopes,
+            preferredViewScope: settings.selectedRuntimeViewScope
+        )
 
         createMainWindow()
         activeSpaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -11280,9 +13698,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         } else if settings.globalShortcut == nil {
             _ = installGlobalHotKeyHandler()
         }
-        store.updateVisibleRuntimeScopes(settings.visibleRuntimeScopes)
         store.start()
+        updateStore.onRequestPromptWindow = { [weak self] _ in
+            self?.openUpdatePromptWindow(activateApp: true)
+        }
+        updateStore.onAutomaticPromptReady = { [weak self] in
+            self?.presentPendingAutomaticUpdatePromptIfNeeded()
+        }
+        updateStore.onClosePromptWindow = { [weak self] in
+            self?.closeUpdatePromptWindow()
+        }
         updateStore.startAutomaticCheck()
+        codexReaderStore.onRequestPopoverCloseBeforeConfirmation = { [weak self] in
+            self?.closeStatusPopover()
+        }
+        codexReaderStore.onPresentErrorWhenGalleryHidden = { [weak self] message in
+            guard let self else { return }
+            guard self.codexReaderGalleryWindow?.isVisible != true else { return }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = self.settings.language.text("阅读模式操作未完成", "Reader Action Failed")
+            alert.informativeText = message
+            alert.addButton(withTitle: self.settings.language.text("好", "OK"))
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+        }
+        codexReaderStore.refresh(forceReloadCatalog: false)
         PerformanceMonitor.shared.end(startupPerformanceSpan)
     }
 
@@ -11298,17 +13739,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         let mainWindow = MainAppWindow(contentRect: NSRect(origin: origin, size: CGSize(width: width, height: height)))
         mainWindow.delegate = self
         mainWindow.minSize = CGSize(width: UsageWidgetView.widgetMinWidth, height: UsageWidgetView.widgetMinHeight)
-        mainWindow.maxSize = CGSize(width: UsageWidgetView.widgetMaxWidth, height: .greatestFiniteMagnitude)
+        mainWindow.maxSize = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         mainWindow.contentMinSize = mainWindow.minSize
         mainWindow.contentMaxSize = mainWindow.maxSize
-        mainWindow.contentView = GlassHostingContainer(
+        let glassContainer = GlassHostingContainer(
             rootView: UsageWidgetView(
                 store: store,
                 settings: settings,
-                updateStore: updateStore
+                updateStore: updateStore,
+                readerStore: codexReaderStore,
+                windowState: windowPresentationState,
+                onOpenSettings: { [weak self] in
+                    self?.openSettingsWindow()
+                },
+                onOpenPaletteLibrary: { [weak self] in
+                    self?.openPaletteLibraryWindow()
+                },
+                onOpenReaderGallery: { [weak self] in
+                    self?.openCodexReaderGalleryWindow()
+                },
+                onToggleFullScreen: { [weak self] in
+                    self?.toggleMainWindowFullScreen()
+                }
             ),
             cornerRadius: UsageWidgetView.windowCornerRadius
         )
+        mainWindow.contentView = glassContainer
+        mainWindowGlassContainer = glassContainer
         installTitlebarToolbar(on: mainWindow)
         _ = mainWindow.setFrameAutosaveName("codexU.mainWindow")
         window = mainWindow
@@ -11321,8 +13778,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             rootView: TitlebarToolbarView(
                 store: store,
                 settings: settings,
+                readerStore: codexReaderStore,
                 onOpenSettings: { [weak self] in
                     self?.openSettingsWindow()
+                },
+                onOpenPaletteLibrary: { [weak self] in
+                    self?.openPaletteLibraryWindow()
+                },
+                onOpenReaderGallery: { [weak self] in
+                    self?.openCodexReaderGalleryWindow()
                 }
             )
         )
@@ -11343,6 +13807,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             self.activeSpaceObserver = nil
         }
         unregisterGlobalHotKey()
+        updateStore.stop()
+        codexReaderStore.stopManagedWebEditor()
         store.stop()
     }
 
@@ -11350,7 +13816,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         guard let window else { return }
 
         if window.isVisible, !window.isMiniaturized, window.isKeyWindow {
-            window.orderOut(nil)
+            if window.styleMask.contains(.fullScreen) {
+                NSApp.hide(nil)
+            } else {
+                window.orderOut(nil)
+            }
             updateTaskBoardPollingActivity()
             return
         }
@@ -11387,13 +13857,95 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if sender === window {
             if settings.keepRunningWhenMainWindowClosed {
-                hideMainWindowAfterClose()
+                if sender.styleMask.contains(.fullScreen) {
+                    pendingHideMainWindowAfterExitFullScreen = true
+                    sender.toggleFullScreen(nil)
+                } else {
+                    hideMainWindowAfterClose()
+                }
             } else {
                 NSApp.terminate(nil)
             }
             return false
         }
         return true
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let closedWindow = notification.object as? NSWindow else { return }
+        if closedWindow === codexReaderGalleryWindow {
+            codexReaderStore.releaseGalleryArtworkCache()
+        } else if closedWindow === updatePromptWindow {
+            updateStore.handlePromptWindowClosed()
+        }
+    }
+
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        guard let mainWindow = notification.object as? NSWindow, mainWindow === window else { return }
+        isMainWindowFullScreenOrTransitioning = true
+        pendingHideMainWindowAfterExitFullScreen = false
+        applyMainWindowLevel()
+        applyMainWindowFullScreenAppearance(true, on: mainWindow)
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        guard let mainWindow = notification.object as? NSWindow, mainWindow === window else { return }
+        isMainWindowFullScreenOrTransitioning = true
+        applyMainWindowLevel()
+        applyMainWindowFullScreenAppearance(true, on: mainWindow)
+        updateTaskBoardPollingActivity()
+    }
+
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        guard window === self.window else { return }
+        isMainWindowFullScreenOrTransitioning = false
+        applyMainWindowFullScreenAppearance(false, on: window)
+        applyMainWindowLevel()
+        updateTaskBoardPollingActivity()
+    }
+
+    func windowWillExitFullScreen(_ notification: Notification) {
+        guard let mainWindow = notification.object as? NSWindow, mainWindow === window else { return }
+        isMainWindowFullScreenOrTransitioning = true
+        applyMainWindowFullScreenAppearance(false, on: mainWindow)
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        guard let mainWindow = notification.object as? NSWindow, mainWindow === window else { return }
+        isMainWindowFullScreenOrTransitioning = false
+        applyMainWindowFullScreenAppearance(false, on: mainWindow)
+        applyMainWindowLevel()
+        mainWindow.invalidateShadow()
+        updateTaskBoardPollingActivity()
+        if pendingHideMainWindowAfterExitFullScreen {
+            pendingHideMainWindowAfterExitFullScreen = false
+            hideMainWindowAfterClose()
+        }
+    }
+
+    func windowDidFailToExitFullScreen(_ window: NSWindow) {
+        guard window === self.window else { return }
+        pendingHideMainWindowAfterExitFullScreen = false
+        let stillFullScreen = window.styleMask.contains(.fullScreen)
+        isMainWindowFullScreenOrTransitioning = stillFullScreen
+        applyMainWindowFullScreenAppearance(stillFullScreen, on: window)
+        applyMainWindowLevel()
+        updateTaskBoardPollingActivity()
+    }
+
+    private func applyMainWindowFullScreenAppearance(_ isFullScreen: Bool, on mainWindow: NSWindow) {
+        if windowPresentationState.isFullScreen != isFullScreen {
+            windowPresentationState.isFullScreen = isFullScreen
+        }
+        titlebarToolbarController?.isHidden = isFullScreen
+        mainWindowGlassContainer?.setFullScreen(isFullScreen)
+        mainWindow.isOpaque = isFullScreen
+        mainWindow.backgroundColor = isFullScreen ? .windowBackgroundColor : .clear
+        mainWindow.isMovableByWindowBackground = !isFullScreen
+    }
+
+    private func toggleMainWindowFullScreen() {
+        window?.toggleFullScreen(nil)
     }
 
     func windowDidMiniaturize(_ notification: Notification) {
@@ -11418,7 +13970,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
 
     private func showMainWindow() {
         guard let window else { return }
+        pendingHideMainWindowAfterExitFullScreen = false
         NSApp.setActivationPolicy(.regular)
+        NSApp.unhide(nil)
         setupStatusItemIfNeeded()
         closeStatusPopover()
         applyMainWindowLevel()
@@ -11438,7 +13992,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     }
 
     private func applyMainWindowLevel() {
-        window?.level = settings.keepMainWindowOnTop ? .floating : .normal
+        guard let window else { return }
+        let inFullScreen = isMainWindowFullScreenOrTransitioning || window.styleMask.contains(.fullScreen)
+        window.level = (!inFullScreen && settings.keepMainWindowOnTop) ? .floating : .normal
     }
 
     @objc private func openSettingsFromMenu() {
@@ -11506,6 +14062,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             keyEquivalent: "q"
         ))
 
+        let viewMenuItem = NSMenuItem()
+        mainMenu.addItem(viewMenuItem)
+        let viewMenu = NSMenu(title: language.text("显示", "View"))
+        viewMenuItem.submenu = viewMenu
+        let fullScreenItem = NSMenuItem(
+            title: language.text("进入全屏", "Enter Full Screen"),
+            action: #selector(NSWindow.toggleFullScreen(_:)),
+            keyEquivalent: "f"
+        )
+        fullScreenItem.keyEquivalentModifierMask = [.control, .command]
+        viewMenu.addItem(fullScreenItem)
+
         let windowMenuItem = NSMenuItem()
         mainMenu.addItem(windowMenuItem)
         let windowMenu = NSMenu(title: language.text("窗口", "Window"))
@@ -11516,6 +14084,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             keyEquivalent: "m"
         )
         windowMenu.addItem(minimizeItem)
+        let zoomItem = NSMenuItem(
+            title: language.text("缩放", "Zoom"),
+            action: #selector(NSWindow.performZoom(_:)),
+            keyEquivalent: ""
+        )
+        windowMenu.addItem(zoomItem)
+        windowMenu.addItem(.separator())
         let bringAllItem = NSMenuItem(
             title: language.text("全部前置", "Bring All to Front"),
             action: #selector(NSApplication.arrangeInFront(_:)),
@@ -11547,13 +14122,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             settingsWindow.hasShadow = true
             settingsWindow.isMovableByWindowBackground = true
             settingsWindow.acceptsMouseMovedEvents = true
+            settingsWindow.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             settingsWindow.delegate = self
             settingsWindow.contentView = GlassHostingContainer(
                 rootView: SettingsPanelView(
                     settings: settings,
                     store: store,
                     updateStore: updateStore,
-                    onOpenPaletteLibrary: { [weak self] in self?.openPaletteLibraryWindow() }
+                    readerStore: codexReaderStore,
+                    onOpenPaletteLibrary: { [weak self] in self?.openPaletteLibraryWindow() },
+                    onOpenReaderGallery: { [weak self] in self?.openCodexReaderGalleryWindow() }
                 ),
                 cornerRadius: 20
             )
@@ -11562,6 +14140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         }
 
         guard let settingsWindow else { return }
+        codexReaderStore.refresh(forceReloadCatalog: false)
         settingsWindow.title = settings.language.text("设置", "Settings")
         if settingsWindow.isMiniaturized {
             settingsWindow.deminiaturize(nil)
@@ -11573,7 +14152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     private func openPaletteLibraryWindow() {
         if paletteLibraryWindow == nil {
             let paletteLibraryWindow = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 720, height: 320),
+                contentRect: NSRect(x: 0, y: 0, width: 720, height: 520),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                 backing: .buffered,
                 defer: false
@@ -11587,6 +14166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             paletteLibraryWindow.hasShadow = true
             paletteLibraryWindow.isMovableByWindowBackground = true
             paletteLibraryWindow.acceptsMouseMovedEvents = true
+            paletteLibraryWindow.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             paletteLibraryWindow.delegate = self
             paletteLibraryWindow.contentMinSize = NSSize(width: 660, height: 320)
             paletteLibraryWindow.contentView = GlassHostingContainer(
@@ -11606,6 +14186,128 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    private func openCodexReaderGalleryWindow() {
+        closeStatusPopover()
+
+        if codexReaderGalleryWindow == nil {
+            let galleryWindow = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 760, height: 590),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                backing: .buffered,
+                defer: false
+            )
+            galleryWindow.title = settings.language.text("阅读样式", "AI Reader Styles")
+            galleryWindow.titleVisibility = .hidden
+            galleryWindow.titlebarAppearsTransparent = true
+            galleryWindow.isReleasedWhenClosed = false
+            galleryWindow.isOpaque = false
+            galleryWindow.backgroundColor = .clear
+            galleryWindow.hasShadow = true
+            galleryWindow.isMovableByWindowBackground = true
+            galleryWindow.acceptsMouseMovedEvents = true
+            galleryWindow.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+            galleryWindow.delegate = self
+            galleryWindow.contentMinSize = NSSize(width: 660, height: 480)
+            galleryWindow.contentView = GlassHostingContainer(
+                rootView: CodexReaderGalleryView(
+                    readerStore: codexReaderStore,
+                    settings: settings
+                ),
+                cornerRadius: 20
+            )
+            galleryWindow.center()
+            self.codexReaderGalleryWindow = galleryWindow
+        }
+
+        guard let codexReaderGalleryWindow else { return }
+        codexReaderStore.refresh(forceReloadCatalog: false)
+        codexReaderStore.prefetchCovers(maxPixelSize: 640)
+        codexReaderGalleryWindow.title = settings.language.text("阅读样式", "AI Reader Styles")
+        if codexReaderGalleryWindow.isMiniaturized {
+            codexReaderGalleryWindow.deminiaturize(nil)
+        }
+        codexReaderGalleryWindow.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func presentPendingAutomaticUpdatePromptIfNeeded() {
+        guard isMainWindowCurrentlyActive,
+              updatePromptWindow?.isVisible != true,
+              updateStore.consumePendingAutomaticPromptIfEligible() != nil
+        else {
+            return
+        }
+        openUpdatePromptWindow(activateApp: false)
+    }
+
+    private func openUpdatePromptWindow(activateApp: Bool) {
+        closeStatusPopover()
+
+        if updatePromptWindow == nil {
+            let promptWindow = NSWindow(
+                contentRect: NSRect(
+                    x: 0,
+                    y: 0,
+                    width: AppUpdatePromptView.windowWidth,
+                    height: AppUpdatePromptView.windowHeight
+                ),
+                styleMask: [.titled, .closable, .fullSizeContentView],
+                backing: .buffered,
+                defer: false
+            )
+            promptWindow.title = settings.language.text("发现新版本", "Update Available")
+            promptWindow.titleVisibility = .hidden
+            promptWindow.titlebarAppearsTransparent = true
+            promptWindow.isReleasedWhenClosed = false
+            promptWindow.isOpaque = false
+            promptWindow.backgroundColor = .clear
+            promptWindow.hasShadow = true
+            promptWindow.isMovableByWindowBackground = true
+            promptWindow.acceptsMouseMovedEvents = true
+            promptWindow.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+            promptWindow.delegate = self
+            promptWindow.contentView = GlassHostingContainer(
+                rootView: AppUpdatePromptView(
+                    settings: settings,
+                    updateStore: updateStore
+                ),
+                cornerRadius: 20
+            )
+            self.updatePromptWindow = promptWindow
+        }
+
+        guard let updatePromptWindow else { return }
+        updatePromptWindow.title = settings.language.text("发现新版本", "Update Available")
+        let inFullScreen = isMainWindowFullScreenOrTransitioning || (window?.styleMask.contains(.fullScreen) == true)
+        updatePromptWindow.level = (!inFullScreen && settings.keepMainWindowOnTop) ? .floating : .normal
+        if let mainWindow = window, mainWindow.isVisible {
+            let mainFrame = mainWindow.frame
+            let promptSize = updatePromptWindow.frame.size
+            var origin = NSPoint(
+                x: mainFrame.midX - promptSize.width / 2,
+                y: mainFrame.midY - promptSize.height / 2
+            )
+            if let screenFrame = (mainWindow.screen ?? NSScreen.main)?.visibleFrame {
+                origin.x = min(max(origin.x, screenFrame.minX + 12), max(screenFrame.minX + 12, screenFrame.maxX - promptSize.width - 12))
+                origin.y = min(max(origin.y, screenFrame.minY + 12), max(screenFrame.minY + 12, screenFrame.maxY - promptSize.height - 12))
+            }
+            updatePromptWindow.setFrameOrigin(origin)
+        } else {
+            updatePromptWindow.center()
+        }
+        if updatePromptWindow.isMiniaturized {
+            updatePromptWindow.deminiaturize(nil)
+        }
+        updatePromptWindow.makeKeyAndOrderFront(nil)
+        if activateApp {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    private func closeUpdatePromptWindow() {
+        updatePromptWindow?.orderOut(nil)
+    }
+
     private func observeSettings() {
         settings.$keepMainWindowOnTop
             .receive(on: RunLoop.main)
@@ -11619,6 +14321,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             .sink { [weak self] language in
                 self?.settingsWindow?.title = language.text("设置", "Settings")
                 self?.paletteLibraryWindow?.title = language.text("配色库", "Palette Library")
+                self?.codexReaderGalleryWindow?.title = language.text("阅读样式", "AI Reader Styles")
+                self?.updatePromptWindow?.title = language.text("发现新版本", "Update Available")
                 self?.setupMainMenu()
                 self?.updateStatusItem()
             }
@@ -11643,12 +14347,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             .receive(on: RunLoop.main)
             .sink { [weak self] scopes in
                 guard let self else { return }
-                self.store.updateVisibleRuntimeScopes(scopes)
+                self.store.updateVisibleRuntimeScopes(
+                    scopes,
+                    preferredViewScope: self.settings.selectedRuntimeViewScope
+                )
                 self.statusPopover?.contentSize = CGSize(
                     width: 380,
                     height: runtimeStatusPopoverHeight(
                         for: scopes.count,
-                        hasAttention: self.currentPopoverAttention != nil
+                        hasAttention: self.currentPopoverAttention != nil,
+                        showsCodexLauncherStrip: scopes.contains(.codex) || scopes.contains(.antigravity),
+                        showsAllSummaryStrip: scopes.count >= 2
                     )
                 )
                 self.updateStatusItem()
@@ -11683,6 +14392,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
 
         guard let button = statusItem?.button else { return }
         store.refreshIfStale(maximumAge: 5 * 60)
+        codexReaderStore.refresh(forceReloadCatalog: false)
         let popover = NSPopover()
         popover.behavior = .transient
         popover.animates = true
@@ -11690,7 +14400,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             width: 380,
             height: runtimeStatusPopoverHeight(
                 for: settings.visibleRuntimeScopes.count,
-                hasAttention: currentPopoverAttention != nil
+                hasAttention: currentPopoverAttention != nil,
+                showsCodexLauncherStrip: settings.visibleRuntimeScopes.contains(.codex) || settings.visibleRuntimeScopes.contains(.antigravity),
+                showsAllSummaryStrip: settings.visibleRuntimeScopes.count >= 2
             )
         )
         popover.delegate = self
@@ -11699,8 +14411,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
                 store: store,
                 settings: settings,
                 updateStore: updateStore,
-                openRuntime: { [weak self] scope in
-                    self?.openMainWindow(selecting: scope)
+                readerStore: codexReaderStore,
+                openViewScope: { [weak self] viewScope in
+                    self?.openMainWindow(selecting: viewScope)
                 },
                 openCurrent: { [weak self] in
                     self?.openMainWindow(selecting: nil)
@@ -11710,6 +14423,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
                 },
                 openSettings: { [weak self] in
                     self?.openSettingsWindow()
+                },
+                openReaderGallery: { [weak self] in
+                    self?.openCodexReaderGalleryWindow()
+                },
+                launchOrActivateReaderClient: { [weak self] client in
+                    guard let self else { return }
+                    let targetID = self.codexReaderStore.snapshot.activeThemeID
+                    self.closeStatusPopover()
+                    self.codexReaderStore.perform(
+                        intent: .primaryLaunchOrActivate(client: client, preferredThemeID: targetID),
+                        fromTransientPopover: true
+                    )
                 },
                 quit: {
                     NSApp.terminate(nil)
@@ -11738,9 +14463,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         ]
     }
 
-    private func openMainWindow(selecting scope: RuntimeScope?) {
-        if let scope {
-            store.selectRuntime(scope)
+    private func openMainWindow(selecting viewScope: RuntimeViewScope?) {
+        if let viewScope {
+            store.selectViewScope(viewScope)
         }
         showMainWindow()
     }
@@ -11754,11 +14479,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
 
     private func openAttentionItem(_ item: TaskAttentionItem) {
         if item.kind == .update {
-            updateStore.openPreferredUpdateURL()
+            updateStore.requestPromptForCurrentUpdate()
             return
         }
         let scope = item.runtimeScope ?? store.selectedRuntimeScope
-        if item.threadID != nil {
+        if item.kind == .inferenceDegradation {
+            store.requestInferenceFocus(scope: scope, comboID: item.comboID)
+        } else if item.threadID != nil {
             store.requestTaskFocus(scope: scope, threadID: item.threadID)
         } else {
             store.selectRuntime(scope)
@@ -11772,7 +14499,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             width: 380,
             height: runtimeStatusPopoverHeight(
                 for: settings.visibleRuntimeScopes.count,
-                hasAttention: currentPopoverAttention != nil
+                hasAttention: currentPopoverAttention != nil,
+                showsCodexLauncherStrip: settings.visibleRuntimeScopes.contains(.codex) || settings.visibleRuntimeScopes.contains(.antigravity),
+                showsAllSummaryStrip: settings.visibleRuntimeScopes.count >= 2
             )
         )
     }
@@ -11792,19 +14521,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         store.setStatusPopoverVisible(false)
     }
 
-    private func updateTaskBoardPollingActivity() {
-        guard let window else {
-            store.setMainWindowActive(false)
-            return
-        }
-        let mainWindowActive = window.isVisible
+    private var isMainWindowCurrentlyActive: Bool {
+        guard let window else { return false }
+        return window.isVisible
             && !window.isMiniaturized
             && window.isKeyWindow
             && window.isOnActiveSpace
             && window.occlusionState.contains(.visible)
             && NSApp.isActive
             && !NSApp.isHidden
+    }
+
+    private func updateTaskBoardPollingActivity() {
+        let mainWindowActive = isMainWindowCurrentlyActive
         store.setMainWindowActive(mainWindowActive)
+        if mainWindowActive {
+            presentPendingAutomaticUpdatePromptIfNeeded()
+        }
     }
 
     private func installStatusPopoverEventMonitors() {
@@ -11884,7 +14617,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
 
     private func observeStatusItemUsage() {
         store.$multiRuntimeSnapshot
-            .combineLatest(store.$selectedRuntimeScope, store.$isRefreshing)
+            .combineLatest(store.$selectedViewScope, store.$isRefreshing)
             .receive(on: RunLoop.main)
             .sink { [weak self] _, _, _ in
                 self?.updateStatusItem()
@@ -11934,13 +14667,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         PerformanceMonitor.shared.end(performanceSpan)
     }
 
-    private func selectedRuntimeSummary() -> RuntimeMenuSummary? {
-        store.runtimeSnapshot(for: store.selectedRuntimeScope)?.summary
-    }
-
     private func currentStatusItemPresentation() -> StatusItemPresentation {
-        let source = selectedRuntimeSummary().map(StatusItemSourceSnapshot.init(summary:))
-            ?? StatusItemSourceSnapshot.unavailable(runtime: store.selectedRuntimeScope)
+        let source = store.statusItemSource(language: settings.language)
         return statusItemPresentationBuilder.build(
             source: source,
             preferences: settings.statusItemPreferences,
@@ -12167,6 +14895,10 @@ struct codexUMain {
             exit(CodexSessionLinkSelfTest.run() ? 0 : 1)
         }
 
+        if CommandLine.arguments.contains("--self-test-codex-reader") {
+            exit(CodexReaderSelfTest.run() ? 0 : 1)
+        }
+
         if CommandLine.arguments.contains("--self-test-performance-monitor") {
             exit(PerformanceMonitorSelfTest.run() ? 0 : 1)
         }
@@ -12187,6 +14919,15 @@ struct codexUMain {
         }
         if CommandLine.arguments.contains("--self-test-warehouse") {
             exit(WarehouseSelfTest.run() ? 0 : 1)
+        }
+        if CommandLine.arguments.contains("--self-test-antigravity") {
+            exit(AntigravitySelfTest.run() ? 0 : 1)
+        }
+        if CommandLine.arguments.contains("--self-test-all-runtime-summary") {
+            exit(AllRuntimeSummarySelfTest.run() ? 0 : 1)
+        }
+        if CommandLine.arguments.contains("--self-test-wool-progress") {
+            exit(WoolProgressSelfTest.run() ? 0 : 1)
         }
         if CommandLine.arguments.contains("--probe-warehouse") {
             exit(WarehouseProbe.run())
@@ -12233,13 +14974,19 @@ func priceArchivedContribution(_ value: UsageDayContribution) -> PricedTokenUsag
 }
 
 extension CodexUsageReader {
-    func archivedTrend(days: [String: PricedTokenUsage], statistics: StatisticsContext, models: [String: [String: PricedTokenUsage]] = [:], names: [String: String] = [:]) -> UsageTrend {
+    func archivedTrend(
+        days: [String: PricedTokenUsage],
+        statistics: StatisticsContext,
+        models: [String: [String: PricedTokenUsage]] = [:],
+        names: [String: String] = [:],
+        sourceQuality: UsageSourceQuality = .detailed
+    ) -> UsageTrend {
         let today = statistics.startOfDay(for: statistics.now)
         let calendar = statistics.calendar
         return makeUsageTrend(dailyUsage: days, dayStart: today,
             sevenDayStart: calendar.date(byAdding: .day, value: -6, to: today)!,
             trendStart: calendar.date(byAdding: .day, value: -190, to: today)!,
             monthStart: calendar.date(from: calendar.dateComponents([.year, .month], from: today))!,
-            sourceQuality: .detailed, modelDailyUsage: models, modelNamesByID: names, calendar: calendar)
+            sourceQuality: sourceQuality, modelDailyUsage: models, modelNamesByID: names, calendar: calendar)
     }
 }

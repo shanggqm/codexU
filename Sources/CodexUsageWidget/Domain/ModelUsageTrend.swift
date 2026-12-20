@@ -231,7 +231,10 @@ enum ModelUsageAreaSeriesBuilder {
         }
 
         let usesRef = trends.contains { trend in
-            if trend.id == otherModelID || trend.model == otherModelID {
+            if trend.id == otherModelID
+                || trend.model == otherModelID
+                || trend.id.hasPrefix("runtime:")
+                || trend.id.hasPrefix("runtime-unattributed:") {
                 return false
             }
             return modelUsageUsesReferencePricing(trend.model)

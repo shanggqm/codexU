@@ -3,6 +3,7 @@ import Foundation
 enum RuntimeScope: String, CaseIterable, Identifiable, Codable, Equatable, Hashable {
     case codex
     case claudeCode
+    case antigravity
 
     var id: String { rawValue }
 
@@ -19,6 +20,8 @@ enum RuntimeScope: String, CaseIterable, Identifiable, Codable, Equatable, Hasha
             return "codex"
         case .claudeCode:
             return "claude-code"
+        case .antigravity:
+            return "antigravity"
         }
     }
 
@@ -28,7 +31,28 @@ enum RuntimeScope: String, CaseIterable, Identifiable, Codable, Equatable, Hasha
             return "Codex"
         case .claudeCode:
             return "Claude Code"
+        case .antigravity:
+            return "Antigravity"
         }
+    }
+}
+
+struct QuotaGroupSnapshot: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let isPrimary: Bool
+    let fiveHourQuota: RateWindow?
+    let sevenDayQuota: RateWindow?
+    let modelSummary: String?
+
+    var hasAnyWindow: Bool {
+        fiveHourQuota != nil || sevenDayQuota != nil
+    }
+
+    var lowestRemainingPercent: Double? {
+        [fiveHourQuota?.remainingPercent, sevenDayQuota?.remainingPercent]
+            .compactMap { $0 }
+            .min()
     }
 }
 
@@ -67,6 +91,35 @@ struct RuntimeMenuSummary: Identifiable, Equatable {
     let monthlyResetsAt: Date?
     let todayTokens: Int64?
     let sourceLabel: String
+    let secondaryQuotaSummary: String?
+
+    init(
+        scope: RuntimeScope,
+        displayName: String,
+        status: RuntimeMenuStatus,
+        fiveHourRemainingPercent: Double?,
+        fiveHourResetsAt: Date?,
+        sevenDayRemainingPercent: Double?,
+        sevenDayResetsAt: Date?,
+        monthlyRemainingPercent: Double?,
+        monthlyResetsAt: Date?,
+        todayTokens: Int64?,
+        sourceLabel: String,
+        secondaryQuotaSummary: String? = nil
+    ) {
+        self.scope = scope
+        self.displayName = displayName
+        self.status = status
+        self.fiveHourRemainingPercent = fiveHourRemainingPercent
+        self.fiveHourResetsAt = fiveHourResetsAt
+        self.sevenDayRemainingPercent = sevenDayRemainingPercent
+        self.sevenDayResetsAt = sevenDayResetsAt
+        self.monthlyRemainingPercent = monthlyRemainingPercent
+        self.monthlyResetsAt = monthlyResetsAt
+        self.todayTokens = todayTokens
+        self.sourceLabel = sourceLabel
+        self.secondaryQuotaSummary = secondaryQuotaSummary
+    }
 
     var id: String { scope.runtimeId }
 }
@@ -90,7 +143,14 @@ struct RuntimeUsageSnapshot: Identifiable, Equatable {
     }
 
     var summary: RuntimeMenuSummary {
-        RuntimeMenuSummary(
+        let secondarySummary: String? = snapshot.quotaGroups?
+            .first(where: { !$0.isPrimary && $0.hasAnyWindow })
+            .flatMap { group in
+                guard let pct = group.lowestRemainingPercent else { return nil }
+                let formatted = pct > 0 && pct < 1 ? "<1%" : "\(Int(pct.rounded()))%"
+                return "\(group.name) \(formatted)"
+            }
+        return RuntimeMenuSummary(
             scope: scope,
             displayName: displayName,
             status: status,
@@ -101,7 +161,8 @@ struct RuntimeUsageSnapshot: Identifiable, Equatable {
             monthlyRemainingPercent: snapshot.monthlyQuota?.remainingPercent,
             monthlyResetsAt: snapshot.monthlyQuota?.resetsAt,
             todayTokens: todayTokens,
-            sourceLabel: quotaSourceLabel
+            sourceLabel: quotaSourceLabel,
+            secondaryQuotaSummary: secondarySummary
         )
     }
 
@@ -141,7 +202,8 @@ enum RuntimeQuotaContinuity {
                     sevenDayQuota: last.snapshot.sevenDayQuota,
                     monthlyQuota: last.snapshot.monthlyQuota,
                     credits: last.snapshot.credits,
-                    quotaReadSucceeded: false
+                    quotaReadSucceeded: false,
+                    quotaGroups: last.snapshot.quotaGroups
                 ),
                 status: .stale,
                 quotaSourceLabel: last.quotaSourceLabel.hasSuffix(" · stale")
@@ -178,12 +240,31 @@ struct MultiRuntimeUsageSnapshot: Equatable {
         }
     }
 
+    func totalTodayTokens(for scopes: [RuntimeScope]) -> Int64? {
+        let values = scopes.compactMap { runtime(for: $0)?.todayTokens }
+        guard !values.isEmpty else { return nil }
+        return values.reduce(Int64(0), +)
+    }
+
     func runtime(for scope: RuntimeScope) -> RuntimeUsageSnapshot? {
         runtimes.first { $0.scope == scope }
     }
 
     func displaySnapshot(for scope: RuntimeScope) -> UsageSnapshot {
         runtime(for: scope)?.snapshot ?? runtimes.first?.snapshot ?? aggregate
+    }
+
+    func displaySnapshot(for viewScope: RuntimeViewScope) -> UsageSnapshot {
+        switch viewScope {
+        case .all:
+            return aggregate
+        case .codex:
+            return displaySnapshot(for: RuntimeScope.codex)
+        case .claudeCode:
+            return displaySnapshot(for: RuntimeScope.claudeCode)
+        case .antigravity:
+            return displaySnapshot(for: RuntimeScope.antigravity)
+        }
     }
 
     func defaultScope(preferred: RuntimeScope, allowedScopes: [RuntimeScope] = RuntimeScope.allCases) -> RuntimeScope {

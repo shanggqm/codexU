@@ -1,5 +1,38 @@
 [
   {
+    "name": "6.3 Astra standard",
+    "model": "gpt-6.3-astra",
+    "input": 100000,
+    "cached": 40000,
+    "write": 10000,
+    "output": 10000,
+    "tier": null,
+    "expected": 0.916,
+    "reference": false
+  },
+  {
+    "name": "6.2 Sol ultrafast",
+    "model": "gpt-6.2-sol",
+    "input": 100000,
+    "cached": 40000,
+    "write": 10000,
+    "output": 10000,
+    "tier": "ultrafast",
+    "expected": 1.374,
+    "reference": false
+  },
+  {
+    "name": "6.1 Terra standard",
+    "model": "gpt-6.1-terra",
+    "input": 100000,
+    "cached": 40000,
+    "write": 10000,
+    "output": 10000,
+    "tier": null,
+    "expected": 0.1145,
+    "reference": false
+  },
+  {
     "name": "6.1 Sol standard",
     "model": "gpt-6.1-sol",
     "input": 100000,
@@ -209,14 +242,212 @@
     "reference": true
   },
   {
-    "name": "5.6 current price",
+    "name": "Reserve reference",
+    "model": "gpt-reserve",
+    "input": 100000,
+    "cached": 40000,
+    "write": 10000,
+    "output": 10000,
+    "tier": null,
+    "expected": 0.62,
+    "reference": true
+  },
+  {
+    "name": "5.6 standard price",
     "model": "gpt-5.6",
     "input": 100000,
     "cached": 40000,
     "write": 10000,
     "output": 10000,
     "tier": null,
-    "expected": 0.466,
+    "expected": 0.6325,
+    "reference": false
+  },
+  {
+    "name": "Claude Fable 5.2 fast",
+    "model": "claude-fable-5-2",
+    "input": 100000,
+    "cached": 40000,
+    "write": 10000,
+    "output": 10000,
+    "tier": "fast",
+    "expected": 1.816,
+    "reference": false
+  },
+  {
+    "name": "Claude Opus 5.5 standard",
+    "model": "claude-opus-5-5-20261101",
+    "input": 100000,
+    "cached": 40000,
+    "write": 10000,
+    "output": 10000,
+    "tier": null,
+    "expected": 0.458,
+    "reference": false
+  },
+  {
+    "name": "Claude Opus 5.5 fast",
+    "model": "claude-opus-5-5",
+    "input": 100000,
+    "cached": 40000,
+    "write": 10000,
+    "output": 10000,
+    "tier": "fast",
+    "expected": 0.916,
+    "reference": false
+  },
+  {
+    "name": "Claude Sonnet 5.5 standard",
+    "model": "claude-sonnet-5-5",
+    "input": 100000,
+    "cached": 40000,
+    "write": 10000,
+    "output": 10000,
+    "tier": null,
+    "expected": 0.229,
+    "reference": false
+  },
+  {
+    "name": "Claude Haiku 5.5 threshold exact",
+    "model": "claude-haiku-5-5",
+    "input": 100000,
+    "cached": 40000,
+    "write": 10000,
+    "output": 10000,
+    "tier": null,
+    "expected": 0.01165,
+    "reference": false
+  },
+  {
+    "name": "Claude Haiku 5.5 long context",
+    "model": "claude-haiku-5-5",
+    "input": 120000,
+    "cached": 40000,
+    "write": 10000,
+    "output": 10000,
+    "tier": null,
+    "expected": 0.06825,
+    "reference": false
+  },
+  {
+    "name": "Claude Opus 4.6 distinct from 4.1",
+    "model": "claude-opus-4-6-20260205",
+    "input": 100000,
+    "cached": 40000,
+    "write": 10000,
+    "output": 10000,
+    "tier": null,
+    "expected": 0.5825,
+    "reference": false
+  },
+  {
+    "name": "Claude Sonnet 4.6 5m cache write",
+    "model": "claude-sonnet-4-6",
+    "input": 100000,
+    "cached": 40000,
+    "write": 10000,
+    "output": 10000,
+    "tier": null,
+    "expected": 0.3495,
+    "reference": false
+  },
+  {
+    "name": "Claude Haiku 4.5 standard",
+    "model": "claude-haiku-4-5",
+    "input": 100000,
+    "cached": 40000,
+    "write": 10000,
+    "output": 10000,
+    "tier": null,
+    "expected": 0.1165,
+    "reference": false
+  },
+  {
+    "name": "Claude Opus 4.1 legacy",
+    "model": "claude-opus-4-1",
+    "input": 100000,
+    "cached": 40000,
+    "write": 10000,
+    "output": 10000,
+    "tier": null,
+    "expected": 1.7475,
+    "reference": false
+  },
+  {
+    "name": "Claude future opus fallback reference",
+    "model": "claude-opus-9-0",
+    "input": 100000,
+    "cached": 40000,
+    "write": 10000,
+    "output": 10000,
+    "tier": null,
+    "expected": 0.458,
+    "reference": true
+  },
+  {
+    "name": "Gemini 4 Carbon official",
+    "model": "gemini-4-carbon",
+    "input": 100000,
+    "cached": 40000,
+    "write": 0,
+    "output": 10000,
+    "tier": null,
+    "expected": 0.448,
+    "reference": false
+  },
+  {
+    "name": "Gemini 4 Argon priority",
+    "model": "gemini-4-argon",
+    "input": 100000,
+    "cached": 40000,
+    "write": 0,
+    "output": 10000,
+    "tier": "priority",
+    "expected": 0.8064,
+    "reference": false
+  },
+  {
+    "name": "Gemini 4 Neon official",
+    "model": "gemini-4-neon",
+    "input": 100000,
+    "cached": 40000,
+    "write": 0,
+    "output": 10000,
+    "tier": null,
+    "expected": 0.336,
+    "reference": false
+  },
+  {
+    "name": "Gemini 4 Helium official",
+    "model": "gemini-4-helium",
+    "input": 100000,
+    "cached": 40000,
+    "write": 0,
+    "output": 10000,
+    "tier": null,
+    "expected": 0.168,
+    "reference": false
+  },
+  {
+    "name": "Gemini 4 Hydrogen official",
+    "model": "gemini-4-hydrogen",
+    "input": 100000,
+    "cached": 40000,
+    "write": 0,
+    "output": 10000,
+    "tier": null,
+    "expected": 0.168,
+    "reference": false
+  },
+  {
+    "name": "Gemini 3.8 Flash intro",
+    "model": "gemini-3.8-flash",
+    "input": 100000,
+    "cached": 40000,
+    "write": 0,
+    "output": 10000,
+    "tier": null,
+    "expected": 0.084,
     "reference": false
   }
 ]

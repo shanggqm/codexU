@@ -23,6 +23,7 @@
     "type": "original-design-translation",
     "note": "An original design translation inspired by the abstract violet and dawn hues associated with macOS Monterey; not an Apple official color palette."
   },
+  "artworkMotif": "monterey",
   "capabilities": [
     "color-tokens"
   ]

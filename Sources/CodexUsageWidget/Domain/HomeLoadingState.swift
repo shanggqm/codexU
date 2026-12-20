@@ -81,6 +81,55 @@ struct HomeLoadStatus: Equatable {
         formatter.dateFormat = "MM-dd HH:mm"
         return formatter.string(from: date)
     }
+
+    static func aggregate(_ statuses: [HomeLoadStatus]) -> HomeLoadStatus {
+        guard !statuses.isEmpty else { return HomeLoadStatus() }
+        let hasReady = statuses.contains { $0.phase == .ready }
+        let hasCached = statuses.contains { $0.phase == .cached }
+        let hasWaitingOrRefreshing = statuses.contains(where: \.isWaiting)
+        let hasBackground = statuses.contains { $0.phase == .background }
+        let allUnavailable = statuses.allSatisfy { $0.phase == .unavailable }
+        let allWaiting = statuses.allSatisfy { $0.phase == .waiting }
+
+        let phase: Phase
+        if hasReady && !hasWaitingOrRefreshing {
+            phase = .ready
+        } else if (hasReady || hasCached) && hasWaitingOrRefreshing {
+            phase = .refreshing
+        } else if hasCached {
+            phase = .cached
+        } else if allWaiting {
+            phase = .waiting
+        } else if hasWaitingOrRefreshing {
+            phase = .waiting
+        } else if hasBackground {
+            phase = .background
+        } else if allUnavailable {
+            phase = .unavailable
+        } else {
+            phase = .cached
+        }
+
+        let observedAt = statuses.compactMap(\.observedAt).max()
+        let hasDetails = statuses.contains(where: \.hasDetails)
+        let missingSources = statuses.reduce(0) { $0 + $1.missingSources }
+        let isBackfilling = statuses.contains(where: \.isBackfilling)
+        let withData = statuses.filter { $0.observedAt != nil || $0.hasDetails }
+        let isTodayPending = !withData.isEmpty && withData.allSatisfy(\.isTodayPending)
+        let historyError: UsageIndexError? = (observedAt == nil && !hasDetails)
+            ? statuses.compactMap(\.historyError).first
+            : nil
+
+        return HomeLoadStatus(
+            phase: phase,
+            observedAt: observedAt,
+            hasDetails: hasDetails,
+            historyError: historyError,
+            isTodayPending: isTodayPending,
+            missingSources: missingSources,
+            isBackfilling: isBackfilling
+        )
+    }
 }
 
 struct HomePresentation {
@@ -90,6 +139,17 @@ struct HomePresentation {
 
     func sectionStatus(scope: RuntimeScope?, kind: HomeDataKind) -> HomeLoadStatus {
         statuses[HomeDataKey(scope: scope, kind: kind)] ?? HomeLoadStatus()
+    }
+
+    func sectionStatus(viewScope: RuntimeViewScope, visibleScopes: [RuntimeScope], kind: HomeDataKind) -> HomeLoadStatus {
+        if kind == .leadership {
+            return sectionStatus(scope: nil, kind: .leadership)
+        }
+        if let concrete = viewScope.concreteScope {
+            return sectionStatus(scope: concrete, kind: kind)
+        }
+        let scopes = visibleScopes.isEmpty ? RuntimeScope.allCases : visibleScopes
+        return HomeLoadStatus.aggregate(scopes.map { sectionStatus(scope: $0, kind: kind) })
     }
 }
 
@@ -116,7 +176,7 @@ extension UsageSnapshot {
             limitId: limitId, limitName: limitName, quotaReadSucceeded: quotaReadSucceeded,
             fiveHourQuota: fiveHourQuota, sevenDayQuota: sevenDayQuota,
             monthlyQuota: monthlyQuota, credits: credits, cloudLifetimeTokens: cloudLifetimeTokens,
-            local: local, taskBoard: taskBoard, messages: messages
+            local: local, taskBoard: taskBoard, messages: messages, quotaGroups: quotaGroups
         )
     }
 }

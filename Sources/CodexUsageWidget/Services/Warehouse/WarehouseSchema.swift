@@ -1,7 +1,10 @@
 import Foundation
 
 enum WarehouseSchema {
-    static let version: Int64 = 1
+    static let version: Int64 = 4
+    static let antigravityParserRevision = "2"
+    static let claudeParserRevision = "2"
+    static let codexInferenceParserRevision = "3"
     static let maxPageCount: Int64 = 32_768       // 4 KiB * 32,768 = 128 MiB hard ceiling
     static let journalSizeLimit: Int64 = 33_554_432 // 32 MiB WAL cap
     static let cacheSizeKB: Int64 = -16_384       // 16 MiB SQLite page cache cap
@@ -15,7 +18,7 @@ enum WarehouseSchema {
 
     CREATE TABLE source_cursor (
         source_pk INTEGER PRIMARY KEY AUTOINCREMENT,
-        runtime TEXT NOT NULL CHECK(runtime IN ('codex', 'claude-code')),
+        runtime TEXT NOT NULL CHECK(runtime IN ('codex', 'claude-code', 'antigravity')),
         logical_id TEXT NOT NULL,
         parent_logical_id TEXT,
         file_format TEXT NOT NULL CHECK(file_format IN ('jsonl', 'zst', 'unknown')),
@@ -71,7 +74,7 @@ enum WarehouseSchema {
 
     CREATE TABLE dws_source_usage_15m (
         source_pk INTEGER NOT NULL REFERENCES source_cursor(source_pk) ON DELETE CASCADE,
-        runtime TEXT NOT NULL CHECK(runtime IN ('codex', 'claude-code')),
+        runtime TEXT NOT NULL CHECK(runtime IN ('codex', 'claude-code', 'antigravity')),
         utc_15m_bucket INTEGER NOT NULL,
         model TEXT NOT NULL,
         service_tier TEXT NOT NULL,
@@ -86,6 +89,7 @@ enum WarehouseSchema {
         total_tokens INTEGER NOT NULL DEFAULT 0,
         billable_cached_tokens INTEGER NOT NULL DEFAULT 0,
         billable_cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        billable_cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0,
         event_count INTEGER NOT NULL DEFAULT 0,
         last_active_ms INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(source_pk, utc_15m_bucket, model, service_tier, is_long_context, project_key)
@@ -95,7 +99,7 @@ enum WarehouseSchema {
 
     CREATE TABLE dws_source_tool_skill (
         source_pk INTEGER NOT NULL REFERENCES source_cursor(source_pk) ON DELETE CASCADE,
-        runtime TEXT NOT NULL CHECK(runtime IN ('codex', 'claude-code')),
+        runtime TEXT NOT NULL CHECK(runtime IN ('codex', 'claude-code', 'antigravity')),
         item_kind TEXT NOT NULL CHECK(item_kind IN ('tool', 'skill')),
         item_key TEXT NOT NULL,
         display_name TEXT NOT NULL,
@@ -115,6 +119,8 @@ enum WarehouseSchema {
         duration_ms INTEGER NOT NULL CHECK(duration_ms >= 100),
         output_tokens INTEGER NOT NULL CHECK(output_tokens > 0),
         reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        cached_input_tokens INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(source_pk, seq)
     );
     CREATE INDEX idx_dwd_inf_time ON dwd_inference_sample_35d(completed_at_ms);
@@ -122,7 +128,7 @@ enum WarehouseSchema {
     CREATE TABLE dwd_leadership_interval_35d (
         source_pk INTEGER NOT NULL REFERENCES source_cursor(source_pk) ON DELETE CASCADE,
         interval_uid TEXT NOT NULL,
-        runtime TEXT NOT NULL CHECK(runtime IN ('codex', 'claude-code')),
+        runtime TEXT NOT NULL CHECK(runtime IN ('codex', 'claude-code', 'antigravity')),
         worker_id TEXT NOT NULL,
         worker_kind TEXT NOT NULL CHECK(worker_kind IN ('main', 'subagent', 'automation')),
         project_key TEXT NOT NULL,

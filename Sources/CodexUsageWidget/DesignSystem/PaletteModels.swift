@@ -71,6 +71,26 @@ enum PaletteLifecycle: String, Codable, Hashable {
     case deprecated
 }
 
+enum PaletteArtworkMotif: String, Codable, CaseIterable, Hashable {
+    case prism
+    case porcelain
+    case dunhuang
+    case palace
+    case monterey
+    case landscape
+    case ink
+    case ginkgo
+    case sakura
+    case aurora
+    case celestial
+    case ocean
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = PaletteArtworkMotif(rawValue: raw) ?? .prism
+    }
+}
+
 enum PaletteAssetSlot: String, Codable, CaseIterable, Hashable {
     case quotaRingPrimary = "quota.ring.primary"
     case quotaRingSecondary = "quota.ring.secondary"
@@ -116,7 +136,40 @@ struct PaletteManifestDTO: Codable, Hashable {
     let author: PaletteAuthorDTO
     let license: String
     let source: PaletteSourceDTO
+    let artworkMotif: PaletteArtworkMotif?
     let capabilities: [String]
+
+    init(
+        schemaVersion: Int,
+        id: String,
+        version: String,
+        minimumAppVersion: String,
+        lifecycle: PaletteLifecycle,
+        defaultLocale: String,
+        localizations: [String: String],
+        variants: [String: String],
+        assetManifest: String,
+        author: PaletteAuthorDTO,
+        license: String,
+        source: PaletteSourceDTO,
+        artworkMotif: PaletteArtworkMotif? = nil,
+        capabilities: [String]
+    ) {
+        self.schemaVersion = schemaVersion
+        self.id = id
+        self.version = version
+        self.minimumAppVersion = minimumAppVersion
+        self.lifecycle = lifecycle
+        self.defaultLocale = defaultLocale
+        self.localizations = localizations
+        self.variants = variants
+        self.assetManifest = assetManifest
+        self.author = author
+        self.license = license
+        self.source = source
+        self.artworkMotif = artworkMotif
+        self.capabilities = capabilities
+    }
 }
 
 struct PaletteLocalizationDTO: Codable, Hashable {
@@ -227,6 +280,7 @@ struct PaletteDescriptor: Identifiable, Hashable {
     let authorName: String
     let sourceType: String
     let lifecycle: PaletteLifecycle
+    let artworkMotif: PaletteArtworkMotif
     let isOfficial: Bool
     let isDefault: Bool
 }

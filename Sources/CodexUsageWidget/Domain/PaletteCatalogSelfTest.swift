@@ -27,13 +27,21 @@ enum PaletteCatalogSelfTest {
             "codexu.forbidden-city-red",
             "codexu.thousand-li-landscape",
             "codexu.dunhuang-apsara",
-            "codexu.orchid-dawn"
+            "codexu.orchid-dawn",
+            "codexu.ink-wash",
+            "codexu.gilded-ginkgo",
+            "codexu.sakura-mist",
+            "codexu.arctic-aurora",
+            "codexu.celestial-indigo",
+            "codexu.sunset-coral"
         ]
         for paletteID in builtInPaletteIDs {
             expect(catalog.contains(paletteID), "\(paletteID) should load")
         }
         let discoveredDescriptors = catalog.descriptors(language: "zh-Hans")
         expect(Set(builtInPaletteIDs).isSubset(of: Set(discoveredDescriptors.map(\.id))), "required built-in palettes should remain discoverable")
+        let discoveredMotifs = Set(discoveredDescriptors.filter { builtInPaletteIDs.contains($0.id) }.map(\.artworkMotif))
+        expect(discoveredMotifs == Set(PaletteArtworkMotif.allCases), "all 12 built-in palettes should cover every distinct artwork motif")
         for descriptor in discoveredDescriptors {
             for appearance in PaletteAppearance.allCases {
                 let tokens = catalog.resolve(id: descriptor.id, appearance: appearance)
@@ -97,6 +105,8 @@ enum PaletteCatalogSelfTest {
             expect(defaults.string(forKey: "codexU.paletteID") == "codexu.blue-white-porcelain", "selection should persist")
             expect(normalized.selectPalette("codexu.thousand-li-landscape") == .selected, "new token palette selection should succeed")
             expect(defaults.string(forKey: "codexU.paletteID") == "codexu.thousand-li-landscape", "new token palette selection should persist")
+            expect(normalized.selectPalette("codexu.ink-wash") == .selected, "expanded ink-wash palette selection should succeed")
+            expect(defaults.string(forKey: "codexU.paletteID") == "codexu.ink-wash", "expanded palette selection should persist")
             normalized.resetPalette()
             expect(normalized.paletteID == PaletteCatalog.defaultPaletteID, "reset should select default")
         } else {
@@ -142,6 +152,7 @@ enum PaletteCatalogSelfTest {
             let contributedCatalog = PaletteCatalog.load(rootURL: invalidRoot, appVersion: "1.0.5", includeExperimental: true)
             expect(contributedCatalog.contains("community.test"), "a valid third package should load without Swift registration")
             expect(contributedCatalog.descriptors(language: "en").contains(where: { $0.id == "community.test" }), "a valid contributed package should enter the settings catalog")
+            expect(contributedCatalog.descriptors(language: "en").first(where: { $0.id == "community.test" })?.artworkMotif == .prism, "legacy package without artworkMotif should fall back to prism")
             expect(contributedCatalog.resolve(id: "community.test", appearance: .light).data.modelSeries == nil, "legacy packages without model series should remain loadable")
 
             let mismatched = invalidRoot.appendingPathComponent("community.wrong-name")
@@ -222,6 +233,61 @@ enum PaletteCatalogSelfTest {
             expect(invalidCatalog.descriptors(language: "en", includingDeprecatedID: "community.deprecated").contains(where: { $0.id == "community.deprecated" }), "the currently selected deprecated package should remain visible")
         } catch {
             failures.append("could not construct invalid package fixture: \(error.localizedDescription)")
+        }
+
+        // Animation policy strict focus / visibility / power checks
+        func animates(
+            isHovering: Bool = true,
+            reduceMotion: Bool = false,
+            isLowPowerModeEnabled: Bool = false,
+            thermalState: ProcessInfo.ThermalState = .nominal,
+            appIsActive: Bool = true,
+            appIsHidden: Bool = false,
+            appIsFrontmost: Bool = true,
+            windowIsVisible: Bool = true,
+            windowIsMiniaturized: Bool = false,
+            windowIsKey: Bool = true,
+            windowIsOnActiveSpace: Bool = true,
+            windowIsOccluded: Bool = false
+        ) -> Bool {
+            PaletteArtworkAnimationPolicy.shouldAnimate(
+                isHovering: isHovering,
+                reduceMotion: reduceMotion,
+                isLowPowerModeEnabled: isLowPowerModeEnabled,
+                thermalState: thermalState,
+                appIsActive: appIsActive,
+                appIsHidden: appIsHidden,
+                appIsFrontmost: appIsFrontmost,
+                windowIsVisible: windowIsVisible,
+                windowIsMiniaturized: windowIsMiniaturized,
+                windowIsKey: windowIsKey,
+                windowIsOnActiveSpace: windowIsOnActiveSpace,
+                windowIsOccluded: windowIsOccluded
+            )
+        }
+        expect(animates(), "focused, hovered, nominal palette card should animate")
+        expect(!animates(isHovering: false), "unhovered card must not animate")
+        expect(!animates(reduceMotion: true), "Reduce Motion must stop motif animation")
+        expect(!animates(isLowPowerModeEnabled: true), "Low Power Mode must stop motif animation")
+        expect(!animates(thermalState: .fair), "thermal pressure must stop motif animation")
+        expect(!animates(appIsActive: false), "inactive app must stop motif animation")
+        expect(!animates(appIsHidden: true), "hidden app must stop motif animation")
+        expect(!animates(appIsFrontmost: false), "backgrounded app must stop motif animation")
+        expect(!animates(windowIsVisible: false), "invisible window must stop motif animation")
+        expect(!animates(windowIsMiniaturized: true), "miniaturized window must stop motif animation")
+        expect(!animates(windowIsKey: false), "unfocused (non-key) window must stop motif animation")
+        expect(!animates(windowIsOnActiveSpace: false), "window on inactive space must stop motif animation")
+        expect(!animates(windowIsOccluded: true), "occluded window must stop motif animation")
+
+        // Metal motif shader compilation & resting snapshot verification (when GPU is available)
+        let metalEngine = PaletteMotifMetalEngine.shared
+        if metalEngine.device != nil {
+            expect(metalEngine.compiledMotifCount == PaletteArtworkMotif.allCases.count, "all 12 Metal motif fragment shaders should compile")
+            let inkLight = catalog.resolve(id: "codexu.ink-wash", appearance: .light)
+            let inkDark = catalog.resolve(id: "codexu.ink-wash", appearance: .dark)
+            let snapshot = metalEngine.restingSnapshot(paletteID: "codexu.ink-wash", motif: .ink, light: inkLight, dark: inkDark, pixelWidth: 120, pixelHeight: 56)
+            expect(snapshot != nil && snapshot?.isValid == true, "Metal engine should render a valid resting motif snapshot")
+            metalEngine.releaseTransientCache()
         }
 
         if failures.isEmpty {

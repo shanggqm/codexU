@@ -12,10 +12,21 @@ import {
   PALETTE_CATALOG,
   type PaletteId,
 } from '../utils/paletteCatalog';
+import { PaletteArtworkCard } from '../components/PaletteArtworkCard';
+import { VisualActivityProvider, useVisualActivity } from '../hooks/useVisualActivity';
 import { useI18n } from '../i18n/I18nProvider';
 
 export function Settings() {
+  return (
+    <VisualActivityProvider>
+      <SettingsContent />
+    </VisualActivityProvider>
+  );
+}
+
+function SettingsContent() {
   const canInvokeTauri = isTauriRuntimeAvailable();
+  const { ref: paletteGridRef, active: paletteGridActive } = useVisualActivity<HTMLDivElement>();
   const { settings, update, error } = useSettings();
   const { t, language, preference, setPreference } = useI18n();
   const [saved, setSaved] = useState(false);
@@ -215,37 +226,19 @@ export function Settings() {
                 <Palette size={14} />
                 <span>{t('settings.palette')}</span>
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div ref={paletteGridRef} className="grid grid-cols-2 gap-2.5">
                 {PALETTE_CATALOG.map((palette) => {
                   const selected = config.palette_id === palette.id;
                   return (
-                    <button
+                    <PaletteArtworkCard
                       key={palette.id}
-                      onClick={() => handlePalette(palette.id)}
+                      palette={palette}
+                      language={language}
+                      selected={selected}
                       disabled={!canInvokeTauri}
-                      className={`text-left rounded-xl px-3 py-2 transition-all ${
-                        selected ? 'glass-button-solid' : 'text-secondary glass-button'
-                      }`}
-                      aria-pressed={selected}
-                    >
-                      <span className="flex items-center gap-1.5 mb-1" aria-hidden="true">
-                        {[palette.light.accent.primary, palette.light.accent.secondary, palette.light.accent.highlight].map(
-                          (color) => (
-                            <span
-                              key={color}
-                              className="w-3 h-3 rounded-full border border-white/50"
-                              style={{ backgroundColor: color }}
-                            />
-                          ),
-                        )}
-                      </span>
-                      <span className="block text-xs font-medium">
-                        {palette.displayName[language]}
-                      </span>
-                      <span className="block text-[11px] text-tertiary mt-0.5">
-                        {palette.shortDescription[language]}
-                      </span>
-                    </button>
+                      canAnimate={paletteGridActive}
+                      onSelect={() => handlePalette(palette.id)}
+                    />
                   );
                 })}
               </div>

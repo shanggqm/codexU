@@ -298,6 +298,11 @@ final class WarehouseParseHelper {
                 targetEnd: targetEnd, modifiedSec: modifiedSec, modifiedNsec: modifiedNsec,
                 effectiveRebuild: effectiveRebuild
             )
+        } else if request.runtime == "antigravity" {
+            return try parseAntigravityBatch(
+                request: request, preparedURL: preparedURL, resolvedFormat: resolvedFormat,
+                targetEnd: targetEnd, effectiveRebuild: effectiveRebuild
+            )
         } else {
             throw UsageIndexError.cacheInvalid
         }
@@ -484,6 +489,8 @@ final class WarehouseParseHelper {
             let completedMs = Int64(sample.completedAt.timeIntervalSince1970 * 1000)
             minInfMs = minInfMs.map { min($0, completedMs) } ?? completedMs
             if completedMs >= request.detailCutoffMs {
+                let safeInput = max(0, sample.inputTokens)
+                let safeCached = min(max(0, sample.cachedInputTokens), safeInput)
                 compactInferences.append(WarehouseInferenceSample(
                     seq: seq,
                     completedAtMs: completedMs,
@@ -491,7 +498,9 @@ final class WarehouseParseHelper {
                     effort: sample.effort,
                     durationMs: max(100, Int64((sample.durationSeconds * 1000).rounded())),
                     outputTokens: sample.outputTokens,
-                    reasoningTokens: max(0, sample.reasoningOutputTokens)
+                    reasoningTokens: max(0, sample.reasoningOutputTokens),
+                    inputTokens: safeInput,
+                    cachedInputTokens: safeCached
                 ))
             }
         }
@@ -593,10 +602,12 @@ final class WarehouseParseHelper {
             let msgKey = delta.messageId.map { "message:\($0)" }
                 ?? "line:\(request.startLogicalOffset):\(idx)"
             let effectiveModel = normalizedModelName(delta.model)
+            let tier = normalizedServiceTier(delta.serviceTier)
             let price = pricing.price(for: effectiveModel)
             let input = max(0, delta.tokens.inputTokens)
             let billableCached = min(input, max(0, delta.tokens.cachedInputTokens))
             let billableWrite = min(input - billableCached, max(0, delta.tokens.cacheWriteInputTokens))
+            let billableWrite1h = min(billableWrite, max(0, delta.tokens.cacheWrite1hInputTokens))
             let isLong = price.longContextThreshold.map { input > $0 } ?? false
             let occurredMs = Int64(delta.date.timeIntervalSince1970 * 1000)
             let bucket15m = floorDiv(occurredMs, 900_000)
@@ -609,7 +620,7 @@ final class WarehouseParseHelper {
                 bucket: WarehouseUsageBucketDelta(
                     utc15mBucket: bucket15m,
                     model: effectiveModel,
-                    serviceTier: "default",
+                    serviceTier: tier,
                     isLongContext: isLong,
                     projectKey: projKey,
                     projectName: projName,
@@ -621,6 +632,7 @@ final class WarehouseParseHelper {
                     totalTokens: delta.tokens.totalTokens,
                     billableCachedTokens: billableCached,
                     billableCacheWriteTokens: billableWrite,
+                    billableCacheWrite1hTokens: billableWrite1h,
                     eventCount: 1,
                     lastActiveMs: occurredMs
                 )
@@ -704,6 +716,252 @@ final class WarehouseParseHelper {
             nextInferencePrefix: 0,
             nextTokenPrefixLocked: false,
             nextInferencePrefixLocked: false
+        )
+    }
+
+    // MARK: - Antigravity Single-Pass Incremental Parse
+
+    private struct AntigravityParserState: Codable {
+        var cursor = UsageStreamCursor()
+        var openTurnStartMs: Int64?
+        var openTurnLastStepMs: Int64?
+        var subagentFirstMs: Int64?
+        var subagentLastMs: Int64?
+    }
+
+    private static let agyMaxStepGapMs: Int64 = 10 * 60 * 1_000
+    private static let agyMaxMainSpanMs: Int64 = 2 * 3_600 * 1_000
+    private static let agyMaxSubagentSpanMs: Int64 = 4 * 3_600 * 1_000
+    private static let agyMinSpanMs: Int64 = 1_000
+
+    private static func parseAntigravityBatch(
+        request: WarehouseParseRequest,
+        preparedURL: URL,
+        resolvedFormat: String,
+        targetEnd: UInt64,
+        effectiveRebuild: Bool
+    ) throws -> WarehouseParseResponse {
+        var state: AntigravityParserState
+        if effectiveRebuild || request.parserStateJSON.isEmpty || request.parserStateJSON == "{}" {
+            state = AntigravityParserState()
+            state.cursor.offset = 0
+        } else {
+            state = (try? JSONDecoder().decode(AntigravityParserState.self, from: Data(request.parserStateJSON.utf8)))
+                ?? AntigravityParserState()
+            state.cursor.offset = request.startLogicalOffset
+        }
+
+        struct BucketKey: Hashable {
+            let utc15mBucket: Int64
+            let model: String
+            let isLongContext: Bool
+        }
+        var usageMap: [BucketKey: WarehouseUsageBucketDelta] = [:]
+        var toolSkillMap: [String: WarehouseToolSkillDelta] = [:]
+        var leadershipByUID: [String: WarehouseLeadershipInterval] = [:]
+        var sawTokenEvent = false
+        var rawTokenEvents = 0
+
+        let isSubagent = request.sourceKind == "subagent"
+        let workerKind = isSubagent ? "subagent" : "main"
+        let workerID = "antigravity:\(workerKind):\(request.logicalID)"
+        let pricing = ModelPricingCatalog.shared
+
+        func emitMainSpan(startMs: Int64, endMs: Int64) {
+            let clampedEnd = min(endMs, startMs + agyMaxMainSpanMs)
+            guard clampedEnd >= request.detailCutoffMs, clampedEnd - startMs >= agyMinSpanMs else { return }
+            let uid = "agy:\(request.logicalID):turn:\(startMs)"
+            leadershipByUID[uid] = WarehouseLeadershipInterval(
+                intervalUID: uid,
+                runtime: "antigravity",
+                workerID: workerID,
+                workerKind: "main",
+                projectKey: request.projectKey,
+                projectName: request.projectName,
+                startMs: startMs,
+                endMs: clampedEnd,
+                quality: "derived",
+                isAutonomous: false
+            )
+        }
+
+        let batch = try UsageStreamParser.read(
+            url: preparedURL,
+            targetEnd: targetEnd,
+            cursor: state.cursor,
+            maximumLines: 400,
+            projectLargeJSON: false
+        ) { lineData, _ in
+            guard let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+                  let type = obj["type"] as? String else { return }
+            let createdMs = (obj["created_at"] as? String).flatMap(AntigravityDateParser.parseEpochMs)
+
+            // 1. Disjoint Token accounting: input_tokens (uncached) + cache_read_tokens (cached)
+            if type == "PLANNER_RESPONSE" || type == "CHECKPOINT", let tsMs = createdMs {
+                let uncached = max(Int64(0), (obj["input_tokens"] as? NSNumber)?.int64Value ?? 0)
+                let cached = max(Int64(0), (obj["cache_read_tokens"] as? NSNumber)?.int64Value ?? 0)
+                let output = max(Int64(0), (obj["output_tokens"] as? NSNumber)?.int64Value ?? 0)
+                let totalInput = uncached + cached
+                let totalTokens = totalInput + output
+                if totalTokens > 0 {
+                    sawTokenEvent = true
+                    rawTokenEvents += 1
+                    let model = (type == "PLANNER_RESPONSE")
+                        ? AntigravityModelNormalizer.normalize(obj["model"] as? String)
+                        : ""
+                    let bucket = floorDiv(tsMs, 900_000)
+                    let price = pricing.price(for: model.isEmpty ? nil : model)
+                    let isLong = price.longContextThreshold.map { totalInput > $0 } ?? false
+                    let bk = BucketKey(utc15mBucket: bucket, model: model, isLongContext: isLong)
+                    var delta = usageMap[bk] ?? WarehouseUsageBucketDelta(
+                        utc15mBucket: bucket,
+                        model: model,
+                        serviceTier: "default",
+                        isLongContext: isLong,
+                        projectKey: request.projectKey,
+                        projectName: request.projectName,
+                        inputTokens: 0,
+                        cachedInputTokens: 0,
+                        cacheWriteTokens: 0,
+                        outputTokens: 0,
+                        reasoningOutputTokens: 0,
+                        totalTokens: 0,
+                        billableCachedTokens: 0,
+                        billableCacheWriteTokens: 0,
+                        eventCount: 0,
+                        lastActiveMs: 0
+                    )
+                    delta.inputTokens += totalInput
+                    delta.cachedInputTokens += cached
+                    delta.billableCachedTokens += cached
+                    delta.outputTokens += output
+                    delta.totalTokens += totalTokens
+                    delta.eventCount += 1
+                    delta.lastActiveMs = max(delta.lastActiveMs, tsMs)
+                    usageMap[bk] = delta
+                }
+            }
+
+            // 2. Sanitized tool names & SKILL.md reads (never persist prompts/args/thinking)
+            if type == "PLANNER_RESPONSE", let toolCalls = obj["tool_calls"] as? [[String: Any]] {
+                let tsMs = createdMs ?? 0
+                for call in toolCalls {
+                    guard let name = (call["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                          !name.isEmpty else { continue }
+                    let toolKey = "tool:\(name)"
+                    var td = toolSkillMap[toolKey] ?? WarehouseToolSkillDelta(
+                        itemKind: "tool",
+                        itemKey: name,
+                        displayName: name,
+                        sourceLabel: antigravityToolCategory(for: name),
+                        skillPath: nil,
+                        callCount: 0,
+                        lastSeenMs: 0
+                    )
+                    td.callCount += 1
+                    td.lastSeenMs = max(td.lastSeenMs, tsMs)
+                    toolSkillMap[toolKey] = td
+
+                    if let args = call["args"] as? [String: Any],
+                       let skill = AntigravitySkillPathParser.extract(toolName: name, args: args) {
+                        let skillKey = "skill:\(skill.path)"
+                        var sd = toolSkillMap[skillKey] ?? WarehouseToolSkillDelta(
+                            itemKind: "skill",
+                            itemKey: skill.path,
+                            displayName: skill.name,
+                            sourceLabel: skill.sourceLabel,
+                            skillPath: skill.path,
+                            callCount: 0,
+                            lastSeenMs: 0
+                        )
+                        sd.callCount += 1
+                        sd.lastSeenMs = max(sd.lastSeenMs, tsMs)
+                        toolSkillMap[skillKey] = sd
+                    }
+                }
+            }
+
+            // 3. Derived AI Leadership intervals with 10-min step-gap split
+            if let tsMs = createdMs {
+                if isSubagent {
+                    state.subagentFirstMs = state.subagentFirstMs.map { min($0, tsMs) } ?? tsMs
+                    state.subagentLastMs = state.subagentLastMs.map { max($0, tsMs) } ?? tsMs
+                } else if type == "USER_INPUT" {
+                    if let s = state.openTurnStartMs, let e = state.openTurnLastStepMs {
+                        emitMainSpan(startMs: s, endMs: e)
+                    }
+                    state.openTurnStartMs = tsMs
+                    state.openTurnLastStepMs = tsMs
+                } else if type == "PLANNER_RESPONSE" || type == "GENERIC" || type == "CHECKPOINT" {
+                    if let s = state.openTurnStartMs, let last = state.openTurnLastStepMs {
+                        if tsMs >= last {
+                            if tsMs - last > agyMaxStepGapMs {
+                                emitMainSpan(startMs: s, endMs: last)
+                                state.openTurnStartMs = tsMs
+                                state.openTurnLastStepMs = tsMs
+                            } else {
+                                state.openTurnLastStepMs = tsMs
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        state.cursor = batch.cursor
+
+        if isSubagent, let s = state.subagentFirstMs, let e = state.subagentLastMs {
+            let clampedEnd = min(e, s + agyMaxSubagentSpanMs)
+            if clampedEnd >= request.detailCutoffMs, clampedEnd - s >= agyMinSpanMs {
+                let uid = "agy:\(request.logicalID):lifecycle"
+                leadershipByUID[uid] = WarehouseLeadershipInterval(
+                    intervalUID: uid,
+                    runtime: "antigravity",
+                    workerID: workerID,
+                    workerKind: "subagent",
+                    projectKey: request.projectKey,
+                    projectName: request.projectName,
+                    startMs: s,
+                    endMs: clampedEnd,
+                    quality: "derived",
+                    isAutonomous: true
+                )
+            }
+        } else if let s = state.openTurnStartMs, let e = state.openTurnLastStepMs {
+            emitMainSpan(startMs: s, endMs: e)
+        }
+
+        let stateData = try JSONEncoder().encode(state)
+        guard stateData.count <= 256 * 1024 else { throw UsageIndexError.resourceLimited }
+        let nextStateJSON = String(decoding: stateData, as: UTF8.self)
+        let nextStamp = try UsageFileStamp.capture(url: preparedURL, committedOffset: state.cursor.offset)
+        try UsageSourceAccess.verify(preparedURL)
+
+        return WarehouseParseResponse(
+            disposition: .appended,
+            resolvedFormat: resolvedFormat,
+            nextStamp: nextStamp,
+            nextLogicalOffset: state.cursor.offset,
+            reachedEOF: batch.reachedTarget && !batch.awaitingNewline,
+            awaitingNewline: batch.awaitingNewline,
+            nextParserStateJSON: nextStateJSON,
+            discoveredParentLogicalID: nil,
+            readBytes: batch.readBytes,
+            codexUsageDeltas: Array(usageMap.values),
+            claudeMessageDeltas: [],
+            toolSkillDeltas: Array(toolSkillMap.values),
+            inferenceSamples: [],
+            leadershipIntervals: Array(leadershipByUID.values),
+            minInferenceCompletedMs: nil,
+            rawTokenHashesAppended: Data(),
+            rawInferenceHashesAppended: Data(),
+            rawTokenEventsInBatch: rawTokenEvents,
+            rawInferenceEventsInBatch: 0,
+            sawTokenEvent: sawTokenEvent,
+            nextTokenPrefix: 0,
+            nextInferencePrefix: 0,
+            nextTokenPrefixLocked: true,
+            nextInferencePrefixLocked: true
         )
     }
 

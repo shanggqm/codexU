@@ -1,15 +1,113 @@
 {
   "schemaVersion": 1,
-  "verifiedAt": "2026-10-11",
+  "verifiedAt": "2026-12-20",
   "referenceModel": "gpt-5.5",
   "unit": "USD per 1M tokens",
   "models": [
+    {
+      "model": "gpt-6.3-astra",
+      "aliases": [],
+      "inputPerMillion": 8,
+      "cachedInputPerMillion": 0.4,
+      "cacheWriteInputPerMillion": 10,
+      "cacheWrite1hInputPerMillion": 20,
+      "outputPerMillion": 40,
+      "tierMultipliers": {
+        "default": 1,
+        "standard": 1,
+        "auto": 1,
+        "priority": 2,
+        "fast": 2,
+        "batch": 0.5,
+        "flex": 0.5
+      },
+      "longContextThreshold": 272000,
+      "longContextInputMultiplier": 2,
+      "longContextOutputMultiplier": 1.5,
+      "fastSupportsLongContext": true,
+      "usesReferencePricing": false,
+      "source": "https://developers.openai.com/api/docs/pricing"
+    },
+    {
+      "model": "gpt-6.2-astra",
+      "aliases": [],
+      "inputPerMillion": 8,
+      "cachedInputPerMillion": 0.4,
+      "cacheWriteInputPerMillion": 10,
+      "cacheWrite1hInputPerMillion": 20,
+      "outputPerMillion": 40,
+      "tierMultipliers": {
+        "default": 1,
+        "standard": 1,
+        "auto": 1,
+        "priority": 2,
+        "fast": 2,
+        "batch": 0.5,
+        "flex": 0.5
+      },
+      "longContextThreshold": 272000,
+      "longContextInputMultiplier": 2,
+      "longContextOutputMultiplier": 1.5,
+      "fastSupportsLongContext": true,
+      "usesReferencePricing": false,
+      "source": "https://developers.openai.com/api/docs/pricing"
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "aliases": [],
+      "inputPerMillion": 2,
+      "cachedInputPerMillion": 0.1,
+      "cacheWriteInputPerMillion": 2.5,
+      "cacheWrite1hInputPerMillion": 5,
+      "outputPerMillion": 10,
+      "tierMultipliers": {
+        "default": 1,
+        "standard": 1,
+        "auto": 1,
+        "priority": 2,
+        "fast": 2,
+        "batch": 0.5,
+        "flex": 0.5,
+        "ultrafast": 6
+      },
+      "longContextThreshold": 272000,
+      "longContextInputMultiplier": 2,
+      "longContextOutputMultiplier": 1.5,
+      "fastSupportsLongContext": true,
+      "usesReferencePricing": false,
+      "source": "https://developers.openai.com/api/docs/pricing"
+    },
+    {
+      "model": "gpt-6.1-terra",
+      "aliases": [],
+      "inputPerMillion": 1,
+      "cachedInputPerMillion": 0.05,
+      "cacheWriteInputPerMillion": 1.25,
+      "cacheWrite1hInputPerMillion": 2.5,
+      "outputPerMillion": 5,
+      "tierMultipliers": {
+        "default": 1,
+        "standard": 1,
+        "auto": 1,
+        "priority": 2,
+        "fast": 2,
+        "batch": 0.5,
+        "flex": 0.5
+      },
+      "longContextThreshold": 272000,
+      "longContextInputMultiplier": 2,
+      "longContextOutputMultiplier": 1.5,
+      "fastSupportsLongContext": true,
+      "usesReferencePricing": false,
+      "source": "https://developers.openai.com/api/docs/pricing"
+    },
     {
       "model": "gpt-6.1-sol",
       "aliases": [],
       "inputPerMillion": 2,
       "cachedInputPerMillion": 0.1,
       "cacheWriteInputPerMillion": 2.5,
+      "cacheWrite1hInputPerMillion": 5,
       "outputPerMillion": 10,
       "tierMultipliers": {
         "default": 1,
@@ -99,14 +197,56 @@
       "source": "https://developers.openai.com/api/docs/models/gpt-6-luna"
     },
     {
+      "model": "gpt-reserve",
+      "aliases": [],
+      "inputPerMillion": 5,
+      "cachedInputPerMillion": 0.5,
+      "cacheWriteInputPerMillion": 5,
+      "outputPerMillion": 30,
+      "tierMultipliers": {
+        "default": 1,
+        "standard": 1,
+        "auto": 1,
+        "priority": 2,
+        "fast": 2
+      },
+      "longContextThreshold": null,
+      "longContextInputMultiplier": null,
+      "longContextOutputMultiplier": null,
+      "fastSupportsLongContext": false,
+      "usesReferencePricing": true,
+      "source": "Codex reference rate; no published standalone API pricing"
+    },
+    {
+      "model": "codex-auto-review",
+      "aliases": [],
+      "inputPerMillion": 5,
+      "cachedInputPerMillion": 0.5,
+      "cacheWriteInputPerMillion": 5,
+      "outputPerMillion": 30,
+      "tierMultipliers": {
+        "default": 1,
+        "standard": 1,
+        "auto": 1,
+        "priority": 2,
+        "fast": 2
+      },
+      "longContextThreshold": null,
+      "longContextInputMultiplier": null,
+      "longContextOutputMultiplier": null,
+      "fastSupportsLongContext": false,
+      "usesReferencePricing": true,
+      "source": "Codex reference rate; no published standalone API pricing"
+    },
+    {
       "model": "gpt-5.6-sol",
       "aliases": [
         "gpt-5.6"
       ],
-      "inputPerMillion": 4,
-      "cachedInputPerMillion": 0.4,
-      "cacheWriteInputPerMillion": 5,
-      "outputPerMillion": 20,
+      "inputPerMillion": 5,
+      "cachedInputPerMillion": 0.5,
+      "cacheWriteInputPerMillion": 6.25,
+      "outputPerMillion": 30,
       "tierMultipliers": {
         "default": 1,
         "standard": 1,
@@ -429,59 +569,268 @@
       "source": "baseline macOS catalog; not reverified in CODEXU-016"
     },
     {
-      "model": "claude-opus",
+      "model": "claude-fable-5-2",
       "aliases": [
-        "claude-3-opus"
+        "claude-fable-5.2"
       ],
-      "inputPerMillion": 15,
-      "cachedInputPerMillion": 1.5,
-      "cacheWriteInputPerMillion": 1.5,
-      "outputPerMillion": 75,
+      "inputPerMillion": 8,
+      "cachedInputPerMillion": 0.2,
+      "cacheWriteInputPerMillion": 10,
+      "cacheWrite1hInputPerMillion": 16,
+      "outputPerMillion": 40,
       "tierMultipliers": {
         "default": 1,
         "standard": 1,
-        "auto": 1
+        "auto": 1,
+        "priority": 2,
+        "fast": 2,
+        "batch": 0.5,
+        "flex": 0.5
       },
       "longContextThreshold": null,
       "longContextInputMultiplier": null,
       "longContextOutputMultiplier": null,
       "fastSupportsLongContext": false,
-      "usesReferencePricing": true,
-      "source": "baseline macOS catalog; not reverified in CODEXU-016"
+      "usesReferencePricing": false,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing"
     },
     {
-      "model": "claude-sonnet",
+      "model": "claude-opus-5-5",
       "aliases": [
-        "claude-3-sonnet",
+        "claude-opus-5.5"
+      ],
+      "inputPerMillion": 4,
+      "cachedInputPerMillion": 0.2,
+      "cacheWriteInputPerMillion": 5,
+      "cacheWrite1hInputPerMillion": 8,
+      "outputPerMillion": 20,
+      "tierMultipliers": {
+        "default": 1,
+        "standard": 1,
+        "auto": 1,
+        "priority": 2,
+        "fast": 2,
+        "batch": 0.5,
+        "flex": 0.5
+      },
+      "longContextThreshold": null,
+      "longContextInputMultiplier": null,
+      "longContextOutputMultiplier": null,
+      "fastSupportsLongContext": false,
+      "usesReferencePricing": false,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing"
+    },
+    {
+      "model": "claude-sonnet-5-5",
+      "aliases": [
+        "claude-sonnet-5.5"
+      ],
+      "inputPerMillion": 2,
+      "cachedInputPerMillion": 0.1,
+      "cacheWriteInputPerMillion": 2.5,
+      "cacheWrite1hInputPerMillion": 4,
+      "outputPerMillion": 10,
+      "tierMultipliers": {
+        "default": 1,
+        "standard": 1,
+        "auto": 1,
+        "batch": 0.5,
+        "flex": 0.5
+      },
+      "longContextThreshold": null,
+      "longContextInputMultiplier": null,
+      "longContextOutputMultiplier": null,
+      "fastSupportsLongContext": false,
+      "usesReferencePricing": false,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing"
+    },
+    {
+      "model": "claude-haiku-5-5",
+      "aliases": [
+        "claude-haiku-5.5"
+      ],
+      "inputPerMillion": 0.1,
+      "cachedInputPerMillion": 0.01,
+      "cacheWriteInputPerMillion": 0.125,
+      "cacheWrite1hInputPerMillion": 0.2,
+      "outputPerMillion": 0.5,
+      "tierMultipliers": {
+        "default": 1,
+        "standard": 1,
+        "auto": 1,
+        "batch": 0.5,
+        "flex": 0.5
+      },
+      "longContextThreshold": 100000,
+      "longContextInputMultiplier": 5,
+      "longContextOutputMultiplier": 5,
+      "fastSupportsLongContext": false,
+      "usesReferencePricing": false,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing"
+    },
+    {
+      "model": "claude-opus-4-8",
+      "aliases": [
+        "claude-opus-4.8",
+        "claude-opus-4-7",
+        "claude-opus-4.7",
+        "claude-opus-4-6",
+        "claude-opus-4.6",
+        "claude-opus-4-5",
+        "claude-opus-4.5"
+      ],
+      "inputPerMillion": 5,
+      "cachedInputPerMillion": 0.5,
+      "cacheWriteInputPerMillion": 6.25,
+      "cacheWrite1hInputPerMillion": 10,
+      "outputPerMillion": 25,
+      "tierMultipliers": {
+        "default": 1,
+        "standard": 1,
+        "auto": 1,
+        "batch": 0.5,
+        "flex": 0.5
+      },
+      "longContextThreshold": null,
+      "longContextInputMultiplier": null,
+      "longContextOutputMultiplier": null,
+      "fastSupportsLongContext": false,
+      "usesReferencePricing": false,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing"
+    },
+    {
+      "model": "claude-sonnet-4-6",
+      "aliases": [
+        "claude-sonnet-4.6",
+        "claude-sonnet-4-5",
+        "claude-sonnet-4.5",
+        "claude-sonnet-4",
+        "claude-3-7-sonnet",
         "claude-3-5-sonnet",
-        "claude-3-7-sonnet"
+        "claude-3-sonnet"
       ],
       "inputPerMillion": 3,
       "cachedInputPerMillion": 0.3,
-      "cacheWriteInputPerMillion": 0.3,
+      "cacheWriteInputPerMillion": 3.75,
+      "cacheWrite1hInputPerMillion": 6,
       "outputPerMillion": 15,
       "tierMultipliers": {
         "default": 1,
         "standard": 1,
-        "auto": 1
+        "auto": 1,
+        "batch": 0.5,
+        "flex": 0.5
       },
       "longContextThreshold": null,
       "longContextInputMultiplier": null,
       "longContextOutputMultiplier": null,
       "fastSupportsLongContext": false,
-      "usesReferencePricing": true,
-      "source": "baseline macOS catalog; not reverified in CODEXU-016"
+      "usesReferencePricing": false,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing"
     },
     {
-      "model": "claude-haiku",
+      "model": "claude-haiku-4-5",
       "aliases": [
-        "claude-3-haiku",
-        "claude-3-5-haiku"
+        "claude-haiku-4.5"
+      ],
+      "inputPerMillion": 1,
+      "cachedInputPerMillion": 0.1,
+      "cacheWriteInputPerMillion": 1.25,
+      "cacheWrite1hInputPerMillion": 2,
+      "outputPerMillion": 5,
+      "tierMultipliers": {
+        "default": 1,
+        "standard": 1,
+        "auto": 1,
+        "batch": 0.5,
+        "flex": 0.5
+      },
+      "longContextThreshold": null,
+      "longContextInputMultiplier": null,
+      "longContextOutputMultiplier": null,
+      "fastSupportsLongContext": false,
+      "usesReferencePricing": false,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing"
+    },
+    {
+      "model": "claude-opus-4-1",
+      "aliases": [
+        "claude-opus-4.1",
+        "claude-opus-4",
+        "claude-3-opus"
+      ],
+      "inputPerMillion": 15,
+      "cachedInputPerMillion": 1.5,
+      "cacheWriteInputPerMillion": 18.75,
+      "cacheWrite1hInputPerMillion": 30,
+      "outputPerMillion": 75,
+      "tierMultipliers": {
+        "default": 1,
+        "standard": 1,
+        "auto": 1,
+        "batch": 0.5,
+        "flex": 0.5
+      },
+      "longContextThreshold": null,
+      "longContextInputMultiplier": null,
+      "longContextOutputMultiplier": null,
+      "fastSupportsLongContext": false,
+      "usesReferencePricing": false,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing"
+    },
+    {
+      "model": "claude-3-5-haiku",
+      "aliases": [
+        "claude-3.5-haiku"
       ],
       "inputPerMillion": 0.8,
       "cachedInputPerMillion": 0.08,
-      "cacheWriteInputPerMillion": 0.08,
+      "cacheWriteInputPerMillion": 1,
+      "cacheWrite1hInputPerMillion": 1.6,
       "outputPerMillion": 4,
+      "tierMultipliers": {
+        "default": 1,
+        "standard": 1,
+        "auto": 1,
+        "batch": 0.5,
+        "flex": 0.5
+      },
+      "longContextThreshold": null,
+      "longContextInputMultiplier": null,
+      "longContextOutputMultiplier": null,
+      "fastSupportsLongContext": false,
+      "usesReferencePricing": false,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing"
+    },
+    {
+      "model": "claude-3-haiku",
+      "aliases": [],
+      "inputPerMillion": 0.25,
+      "cachedInputPerMillion": 0.03,
+      "cacheWriteInputPerMillion": 0.3,
+      "outputPerMillion": 1.25,
+      "tierMultipliers": {
+        "default": 1,
+        "standard": 1,
+        "auto": 1,
+        "batch": 0.5,
+        "flex": 0.5
+      },
+      "longContextThreshold": null,
+      "longContextInputMultiplier": null,
+      "longContextOutputMultiplier": null,
+      "fastSupportsLongContext": false,
+      "usesReferencePricing": false,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing"
+    },
+    {
+      "model": "claude-opus",
+      "aliases": [],
+      "inputPerMillion": 4,
+      "cachedInputPerMillion": 0.2,
+      "cacheWriteInputPerMillion": 5,
+      "cacheWrite1hInputPerMillion": 8,
+      "outputPerMillion": 20,
       "tierMultipliers": {
         "default": 1,
         "standard": 1,
@@ -492,7 +841,162 @@
       "longContextOutputMultiplier": null,
       "fastSupportsLongContext": false,
       "usesReferencePricing": true,
-      "source": "baseline macOS catalog; not reverified in CODEXU-016"
+      "source": "Claude Opus family reference fallback for uncataloged versions"
+    },
+    {
+      "model": "claude-sonnet",
+      "aliases": [],
+      "inputPerMillion": 2,
+      "cachedInputPerMillion": 0.1,
+      "cacheWriteInputPerMillion": 2.5,
+      "cacheWrite1hInputPerMillion": 4,
+      "outputPerMillion": 10,
+      "tierMultipliers": {
+        "default": 1,
+        "standard": 1,
+        "auto": 1
+      },
+      "longContextThreshold": null,
+      "longContextInputMultiplier": null,
+      "longContextOutputMultiplier": null,
+      "fastSupportsLongContext": false,
+      "usesReferencePricing": true,
+      "source": "Claude Sonnet family reference fallback for uncataloged versions"
+    },
+    {
+      "model": "claude-haiku",
+      "aliases": [],
+      "inputPerMillion": 0.1,
+      "cachedInputPerMillion": 0.01,
+      "cacheWriteInputPerMillion": 0.125,
+      "cacheWrite1hInputPerMillion": 0.2,
+      "outputPerMillion": 0.5,
+      "tierMultipliers": {
+        "default": 1,
+        "standard": 1,
+        "auto": 1
+      },
+      "longContextThreshold": null,
+      "longContextInputMultiplier": null,
+      "longContextOutputMultiplier": null,
+      "fastSupportsLongContext": false,
+      "usesReferencePricing": true,
+      "source": "Claude Haiku family reference fallback for uncataloged versions"
+    },
+    {
+      "model": "gemini-4-carbon",
+      "aliases": [
+        "gemini-4-argon"
+      ],
+      "inputPerMillion": 4,
+      "cachedInputPerMillion": 0.2,
+      "cacheWriteInputPerMillion": 4,
+      "outputPerMillion": 20,
+      "tierMultipliers": {
+        "default": 1,
+        "standard": 1,
+        "auto": 1,
+        "batch": 0.5,
+        "flex": 0.5,
+        "priority": 1.8
+      },
+      "longContextThreshold": null,
+      "longContextInputMultiplier": null,
+      "longContextOutputMultiplier": null,
+      "fastSupportsLongContext": false,
+      "usesReferencePricing": false,
+      "source": "https://ai.google.dev/gemini-api/docs/pricing"
+    },
+    {
+      "model": "gemini-4-neon",
+      "aliases": [],
+      "inputPerMillion": 3,
+      "cachedInputPerMillion": 0.15,
+      "cacheWriteInputPerMillion": 3,
+      "outputPerMillion": 15,
+      "tierMultipliers": {
+        "default": 1,
+        "standard": 1,
+        "auto": 1,
+        "batch": 0.5,
+        "flex": 0.5,
+        "priority": 1.8
+      },
+      "longContextThreshold": null,
+      "longContextInputMultiplier": null,
+      "longContextOutputMultiplier": null,
+      "fastSupportsLongContext": false,
+      "usesReferencePricing": false,
+      "source": "https://ai.google.dev/gemini-api/docs/pricing"
+    },
+    {
+      "model": "gemini-4-helium",
+      "aliases": [
+        "gemini-helium"
+      ],
+      "inputPerMillion": 1.5,
+      "cachedInputPerMillion": 0.075,
+      "cacheWriteInputPerMillion": 1.5,
+      "outputPerMillion": 7.5,
+      "tierMultipliers": {
+        "default": 1,
+        "standard": 1,
+        "auto": 1,
+        "batch": 0.5,
+        "flex": 0.5,
+        "priority": 1.8
+      },
+      "longContextThreshold": null,
+      "longContextInputMultiplier": null,
+      "longContextOutputMultiplier": null,
+      "fastSupportsLongContext": false,
+      "usesReferencePricing": false,
+      "source": "https://ai.google.dev/gemini-api/docs/pricing"
+    },
+    {
+      "model": "gemini-4-hydrogen",
+      "aliases": [],
+      "inputPerMillion": 1.5,
+      "cachedInputPerMillion": 0.075,
+      "cacheWriteInputPerMillion": 1.5,
+      "outputPerMillion": 7.5,
+      "tierMultipliers": {
+        "default": 1,
+        "standard": 1,
+        "auto": 1,
+        "batch": 0.5,
+        "flex": 0.5,
+        "priority": 1.8
+      },
+      "longContextThreshold": null,
+      "longContextInputMultiplier": null,
+      "longContextOutputMultiplier": null,
+      "fastSupportsLongContext": false,
+      "usesReferencePricing": false,
+      "source": "https://ai.google.dev/gemini-api/docs/pricing"
+    },
+    {
+      "model": "gemini-3.8-flash",
+      "aliases": [
+        "gemini-3.7-flash"
+      ],
+      "inputPerMillion": 0.75,
+      "cachedInputPerMillion": 0.0375,
+      "cacheWriteInputPerMillion": 0.75,
+      "outputPerMillion": 3.75,
+      "tierMultipliers": {
+        "default": 1,
+        "standard": 1,
+        "auto": 1,
+        "batch": 0.5,
+        "flex": 0.5
+      },
+      "longContextThreshold": null,
+      "longContextInputMultiplier": null,
+      "longContextOutputMultiplier": null,
+      "fastSupportsLongContext": false,
+      "usesReferencePricing": false,
+      "source": "https://ai.google.dev/gemini-api/docs/pricing"
     }
   ]
 }

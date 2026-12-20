@@ -4,6 +4,18 @@ enum TaskSourceKind: String, Equatable {
     case codexThread
     case codexAutomation
     case claudeTask
+    case antigravityConversation
+
+    var runtimeScope: RuntimeScope {
+        switch self {
+        case .codexThread, .codexAutomation:
+            return .codex
+        case .claudeTask:
+            return .claudeCode
+        case .antigravityConversation:
+            return .antigravity
+        }
+    }
 }
 
 enum TaskDisplayState: String, Equatable {
@@ -57,6 +69,25 @@ enum TaskSourceClassifier {
         default:
             return TaskClassification(columnKind: .pending, displayState: .unknown)
         }
+    }
+
+    static func antigravityConversation(
+        status: String,
+        notFullyIdle: Bool,
+        killed: Bool,
+        archived: Bool
+    ) -> TaskClassification {
+        if archived {
+            return TaskClassification(columnKind: .done, displayState: .archived)
+        }
+        let normalized = status.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if !killed && (normalized == "CASCADE_RUN_STATUS_RUNNING" || notFullyIdle) {
+            return TaskClassification(columnKind: .active, displayState: .running)
+        }
+        if normalized.isEmpty || normalized == "CASCADE_RUN_STATUS_IDLE" {
+            return TaskClassification(columnKind: .pending, displayState: .continueLater)
+        }
+        return TaskClassification(columnKind: .pending, displayState: .unknown)
     }
 }
 
@@ -505,8 +536,9 @@ struct TaskRuntimeReducer {
 enum TaskAttentionKind: Int, Equatable {
     case userInput = 0
     case failure = 1
-    case dataIssue = 2
-    case update = 3
+    case inferenceDegradation = 2
+    case dataIssue = 3
+    case update = 4
 }
 
 struct TaskAttentionItem: Identifiable, Equatable {
@@ -514,14 +546,39 @@ struct TaskAttentionItem: Identifiable, Equatable {
     let kind: TaskAttentionKind
     let runtimeScope: RuntimeScope?
     let threadID: String?
+    let comboID: String?
     let title: String
     let since: Date?
+
+    init(
+        id: String,
+        kind: TaskAttentionKind,
+        runtimeScope: RuntimeScope?,
+        threadID: String?,
+        comboID: String? = nil,
+        title: String,
+        since: Date?
+    ) {
+        self.id = id
+        self.kind = kind
+        self.runtimeScope = runtimeScope
+        self.threadID = threadID
+        self.comboID = comboID
+        self.title = title
+        self.since = since
+    }
 }
 
 struct TaskFocusRequest: Equatable {
     let id: UUID
     let runtimeScope: RuntimeScope
     let threadID: String?
+}
+
+struct InferenceFocusRequest: Equatable {
+    let id: UUID
+    let runtimeScope: RuntimeScope
+    let comboID: String?
 }
 
 enum TaskAttentionSelector {
@@ -677,6 +734,258 @@ extension TaskBoard {
                 title: item.title,
                 since: item.updatedAt
             )
+        }
+    }
+}
+
+// MARK: - Today Task Board View Mode & Project View Grouping
+
+enum TaskBoardViewMode: String, CaseIterable, Equatable, Identifiable {
+    case status
+    case project
+
+    var id: String { rawValue }
+
+    static let storageKey = "codexU.taskBoardViewMode"
+
+    static func storedOrDefault(defaults: UserDefaults = .standard) -> TaskBoardViewMode {
+        guard let rawValue = defaults.string(forKey: storageKey),
+              let mode = TaskBoardViewMode(rawValue: rawValue)
+        else { return .status }
+        return mode
+    }
+
+    func persist(defaults: UserDefaults = .standard) {
+        defaults.set(rawValue, forKey: Self.storageKey)
+    }
+}
+
+enum TaskProjectGroupKind: Equatable {
+    case project
+    case unassigned
+    case scheduled
+}
+
+struct TaskProjectGroup: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let kind: TaskProjectGroupKind
+    let items: [TaskItem]
+    let activeCount: Int
+    let pendingCount: Int
+    let doneCount: Int
+    let scheduledCount: Int
+    let runtimes: [RuntimeScope]
+    let latestUpdatedAt: Date?
+
+    var totalCount: Int { items.count }
+}
+
+struct TaskProjectBoardLayout: Equatable {
+    let columns: [[TaskProjectGroup]]
+    let projectCount: Int
+    let activeCount: Int
+    let pendingCount: Int
+    let doneCount: Int
+    let scheduledCount: Int
+    let totalItemCount: Int
+
+    var isEmpty: Bool {
+        totalItemCount == 0
+    }
+}
+
+enum TaskProjectBoardBuilder {
+    static let defaultColumnCount = 3
+
+    static func build(
+        from boards: [TaskBoard],
+        columnCount: Int = defaultColumnCount
+    ) -> TaskProjectBoardLayout {
+        let safeColumnCount = max(columnCount, 1)
+
+        var seenKeys = Set<String>()
+        var uniqueItems: [TaskItem] = []
+        for board in boards {
+            for column in board.columns {
+                for item in column.items {
+                    let uniqueKey = "\(item.sourceKind.rawValue):\(item.id)"
+                    if seenKeys.insert(uniqueKey).inserted {
+                        uniqueItems.append(item)
+                    }
+                }
+            }
+        }
+
+        var groupedByKey: [String: (displayName: String, items: [TaskItem])] = [:]
+        var unassignedItems: [TaskItem] = []
+        var scheduledItems: [TaskItem] = []
+
+        for item in uniqueItems {
+            if item.sourceKind == .codexAutomation || item.kind == .scheduled {
+                scheduledItems.append(item)
+                continue
+            }
+            let trimmed = item.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isUnassigned = trimmed.isEmpty
+                || (item.sourceKind == .antigravityConversation && trimmed == "Antigravity")
+            if isUnassigned {
+                unassignedItems.append(item)
+                continue
+            }
+            let normalizedKey = trimmed.lowercased()
+            if var existing = groupedByKey[normalizedKey] {
+                existing.items.append(item)
+                groupedByKey[normalizedKey] = existing
+            } else {
+                groupedByKey[normalizedKey] = (displayName: trimmed, items: [item])
+            }
+        }
+
+        let projectGroups: [TaskProjectGroup] = groupedByKey.map { key, entry in
+            makeGroup(id: "project:\(key)", title: entry.displayName, kind: .project, items: entry.items)
+        }.sorted { lhs, rhs in
+            if lhs.activeCount != rhs.activeCount { return lhs.activeCount > rhs.activeCount }
+            switch (lhs.latestUpdatedAt, rhs.latestUpdatedAt) {
+            case let (left?, right?) where left != right:
+                return left > right
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            default:
+                break
+            }
+            if lhs.totalCount != rhs.totalCount { return lhs.totalCount > rhs.totalCount }
+            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+        }
+
+        var regularGroups = projectGroups
+        if !unassignedItems.isEmpty {
+            regularGroups.append(makeGroup(
+                id: "__unassigned__",
+                title: "",
+                kind: .unassigned,
+                items: unassignedItems
+            ))
+        }
+
+        let scheduledGroup: TaskProjectGroup? = scheduledItems.isEmpty
+            ? nil
+            : makeGroup(
+                id: "__scheduled__",
+                title: "",
+                kind: .scheduled,
+                items: sortScheduled(scheduledItems)
+            )
+
+        // Distribute into columns:
+        // When scheduled tasks exist, pin scheduledGroup to the rightmost column's first row (row 0, last col).
+        // Regular projects fill row 0 left-to-right across the remaining columns, then continue in order across all columns.
+        var columns = Array(repeating: [TaskProjectGroup](), count: safeColumnCount)
+        if let scheduledGroup {
+            let rightmost = safeColumnCount - 1
+            columns[rightmost].append(scheduledGroup)
+            let topRowRegularSlots = max(safeColumnCount - 1, 0)
+            for (index, group) in regularGroups.enumerated() {
+                if index < topRowRegularSlots {
+                    columns[index].append(group)
+                } else {
+                    let overflowIndex = index - topRowRegularSlots
+                    columns[overflowIndex % safeColumnCount].append(group)
+                }
+            }
+        } else {
+            for (index, group) in regularGroups.enumerated() {
+                columns[index % safeColumnCount].append(group)
+            }
+        }
+
+        let activeCount = uniqueItems.filter { $0.kind == .active }.count
+        let pendingCount = uniqueItems.filter { $0.kind == .pending }.count
+        let doneCount = uniqueItems.filter { $0.kind == .done }.count
+        let scheduledCount = scheduledItems.count
+
+        return TaskProjectBoardLayout(
+            columns: columns,
+            projectCount: projectGroups.count,
+            activeCount: activeCount,
+            pendingCount: pendingCount,
+            doneCount: doneCount,
+            scheduledCount: scheduledCount,
+            totalItemCount: uniqueItems.count
+        )
+    }
+
+    private static func makeGroup(
+        id: String,
+        title: String,
+        kind: TaskProjectGroupKind,
+        items: [TaskItem]
+    ) -> TaskProjectGroup {
+        let ordered = kind == .scheduled ? items : sortProjectItems(items)
+        var seenRuntimes = Set<RuntimeScope>()
+        var runtimes: [RuntimeScope] = []
+        for item in ordered {
+            let scope = item.sourceKind.runtimeScope
+            if seenRuntimes.insert(scope).inserted {
+                runtimes.append(scope)
+            }
+        }
+        return TaskProjectGroup(
+            id: id,
+            title: title,
+            kind: kind,
+            items: ordered,
+            activeCount: ordered.filter { $0.kind == .active }.count,
+            pendingCount: ordered.filter { $0.kind == .pending }.count,
+            doneCount: ordered.filter { $0.kind == .done }.count,
+            scheduledCount: ordered.filter { $0.kind == .scheduled }.count,
+            runtimes: runtimes,
+            latestUpdatedAt: ordered.compactMap(\.updatedAt).max()
+        )
+    }
+
+    private static func sortProjectItems(_ items: [TaskItem]) -> [TaskItem] {
+        items.sorted { lhs, rhs in
+            let lRank = columnSortRank(lhs.kind)
+            let rRank = columnSortRank(rhs.kind)
+            if lRank != rRank { return lRank < rRank }
+            switch (lhs.updatedAt, rhs.updatedAt) {
+            case let (left?, right?) where left != right:
+                return left > right
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            default:
+                return lhs.id < rhs.id
+            }
+        }
+    }
+
+    private static func sortScheduled(_ items: [TaskItem]) -> [TaskItem] {
+        items.sorted { lhs, rhs in
+            switch (lhs.nextRunAt, rhs.nextRunAt) {
+            case let (left?, right?) where left != right:
+                return left < right
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            default:
+                if lhs.title != rhs.title { return lhs.title < rhs.title }
+                return lhs.id < rhs.id
+            }
+        }
+    }
+
+    private static func columnSortRank(_ kind: TaskColumnKind) -> Int {
+        switch kind {
+        case .active: return 0
+        case .pending: return 1
+        case .done: return 2
+        case .scheduled: return 3
         }
     }
 }

@@ -31,6 +31,7 @@ final class UsageRefreshCoordinator {
     private let loaders: HomeLoaders
     private let foregroundDeadline: TimeInterval
     private let historyDelay: TimeInterval
+    private let quotaRetryDelay: TimeInterval
     private let restoreQueue = DispatchQueue(label: "codexU.home.restore", qos: .userInitiated)
     private let saveQueue = DispatchQueue(label: "codexU.home.save", qos: .utility)
     private let historyQueue = DispatchQueue(label: "codexU.home.history", qos: .background)
@@ -41,6 +42,9 @@ final class UsageRefreshCoordinator {
     private var statuses: [HomeDataKey: HomeLoadStatus] = [:]
     private var runtimes: [RuntimeScope: RuntimeUsageSnapshot] = [:]
     private var leadership: LeadershipDashboardSnapshot = .empty
+    private var visibleRuntimeScopes: [RuntimeScope] = RuntimeScope.allCases
+    private var cachedAggregateLocal: LocalUsage?
+    private var cachedAggregateScopes: [RuntimeScope] = []
     private var inFlight = Set<HomeDataKey>()
     private var fastRequestID: UInt64 = 0
     private var fastRequests: [HomeDataKey: UInt64] = [:]
@@ -49,12 +53,15 @@ final class UsageRefreshCoordinator {
     private var watchdog: DispatchWorkItem?
     private var historyStart: DispatchWorkItem?
     private var pendingSave: DispatchWorkItem?
+    private var quotaRetries: [RuntimeScope: DispatchWorkItem] = [:]
+    private var retriedQuotaScopes = Set<RuntimeScope>()
 
     init(loaders: HomeLoaders = .live, foregroundDeadline: TimeInterval = 4,
-         historyDelay: TimeInterval = 4.1) {
+         historyDelay: TimeInterval = 4.1, quotaRetryDelay: TimeInterval = 15) {
         self.loaders = loaders
         self.foregroundDeadline = foregroundDeadline
         self.historyDelay = historyDelay
+        self.quotaRetryDelay = quotaRetryDelay
     }
 
     func start(context: RuntimeLoadContext) {
@@ -89,6 +96,9 @@ final class UsageRefreshCoordinator {
         watchdog?.cancel()
         historyStart?.cancel()
         pendingSave?.cancel()
+        quotaRetries.values.forEach { $0.cancel() }
+        quotaRetries.removeAll()
+        retriedQuotaScopes.removeAll()
         if loaders.usesHistoryIndex { UsageHistoryService.shared.stop() }
         if loaders.usesWarehouse { WarehouseScheduler.shared.stop() }
         onChange = nil
@@ -99,7 +109,21 @@ final class UsageRefreshCoordinator {
         WarehouseScheduler.shared.trigger(.visibilityChanged(visible))
     }
 
-    func refresh(context: RuntimeLoadContext) {
+    func updateVisibleRuntimeScopes(_ scopes: [RuntimeScope]) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        let normalized = scopes.isEmpty ? RuntimeScope.allCases : scopes
+        guard normalized != visibleRuntimeScopes else { return }
+        visibleRuntimeScopes = normalized
+        rebuildFallbackAggregateCache()
+        if active, loaders.usesWarehouse {
+            WarehouseScheduler.shared.setVisibleScopes(normalized)
+        }
+        if active {
+            publish(save: false)
+        }
+    }
+
+    func refresh(context: RuntimeLoadContext, fastScopes: [RuntimeScope]? = nil) {
         dispatchPrecondition(condition: .onQueue(.main))
         guard active else { return }
         let previous = self.context
@@ -119,6 +143,8 @@ final class UsageRefreshCoordinator {
                 statuses[.init(scope: scope, kind: .tasks)] = HomeLoadStatus()
             }
             leadership = .empty
+            cachedAggregateLocal = nil
+            cachedAggregateScopes = []
             statuses[.init(scope: nil, kind: .leadership)] = HomeLoadStatus()
         } else if dayOnlyChanged {
             epoch &+= 1
@@ -138,6 +164,7 @@ final class UsageRefreshCoordinator {
                 }
                 statuses[.init(scope: scope, kind: .tasks)] = HomeLoadStatus()
             }
+            cachedAggregateLocal = cachedAggregateLocal?.sanitizedForCrossDayBaseline()
             if leadership.defaultReport != nil {
                 leadership = leadership.sanitizedForCrossDayBaseline()
                 var lst = statuses[.init(scope: nil, kind: .leadership)] ?? HomeLoadStatus()
@@ -166,9 +193,15 @@ final class UsageRefreshCoordinator {
             watchdog = deadline
             DispatchQueue.main.asyncAfter(deadline: .now() + foregroundDeadline, execute: deadline)
         }
-        for scope in RuntimeScope.allCases {
+        quotaRetries.values.forEach { $0.cancel() }
+        quotaRetries.removeAll()
+        retriedQuotaScopes.removeAll()
+        let targetFastScopes = (fastScopes?.isEmpty == false ? fastScopes! : RuntimeScope.allCases)
+        for scope in targetFastScopes {
             launchFast(scope: scope, kind: .quota)
             launchFast(scope: scope, kind: .tasks)
+        }
+        for scope in RuntimeScope.allCases {
             let key = HomeDataKey(scope: scope, kind: .local)
             if !historyRunning { statuses[key, default: HomeLoadStatus()].begin() }
         }
@@ -186,6 +219,33 @@ final class UsageRefreshCoordinator {
     func refreshTasks(scope: RuntimeScope) {
         guard active else { return }
         launchFast(scope: scope, kind: .tasks)
+    }
+
+    @discardableResult
+    func refreshUnavailableQuotas(scopes: [RuntimeScope], context: RuntimeLoadContext) -> Bool {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard active else { return false }
+        if let previous = self.context, !sameStatistics(previous, context) {
+            refresh(context: context)
+            return true
+        }
+        self.context = context
+        var launched = false
+        for scope in scopes where Self.supportsQuotaAutoRetry(scope) {
+            let key = HomeDataKey(scope: scope, kind: .quota)
+            guard !inFlight.contains(key) else { continue }
+            if let existing = runtimes[scope] {
+                if existing.snapshot.quotaReadSucceeded { continue }
+                if Self.isPermanentMissingCLI(existing.snapshot.messages) { continue }
+            }
+            quotaRetries.removeValue(forKey: scope)?.cancel()
+            launchFast(scope: scope, kind: .quota)
+            launched = true
+        }
+        if launched {
+            publish()
+        }
+        return launched
     }
 
     private func sameRootAndTimeZone(_ a: RuntimeLoadContext, _ b: RuntimeLoadContext) -> Bool {
@@ -234,8 +294,12 @@ final class UsageRefreshCoordinator {
 
     private func acceptQuota(_ next: RuntimeUsageSnapshot?, scope: RuntimeScope) {
         let key = HomeDataKey(scope: scope, kind: .quota)
+        quotaRetries.removeValue(forKey: scope)?.cancel()
         guard let next else {
             statuses[key, default: HomeLoadStatus()].finish(at: nil)
+            if shouldScheduleQuotaRetry(scope: scope, messages: []) {
+                scheduleQuotaRetry(scope: scope)
+            }
             return
         }
         let old = runtimes[scope]
@@ -249,7 +313,8 @@ final class UsageRefreshCoordinator {
             monthlyQuota: next.snapshot.monthlyQuota, credits: next.snapshot.credits,
             cloudLifetimeTokens: next.snapshot.cloudLifetimeTokens,
             local: old?.snapshot.local, taskBoard: old?.snapshot.taskBoard,
-            messages: next.snapshot.messages
+            messages: next.snapshot.messages,
+            quotaGroups: next.snapshot.quotaGroups
         )
         runtimes[scope] = RuntimeUsageSnapshot(
             scope: scope, snapshot: value,
@@ -258,6 +323,46 @@ final class UsageRefreshCoordinator {
         )
         statuses[key] = HomeLoadStatus(phase: next.snapshot.quotaReadSucceeded ? (next.status == .stale ? .cached : .ready) : .unavailable,
                                       observedAt: next.snapshot.quotaReadSucceeded ? next.snapshot.refreshedAt : nil)
+        if next.snapshot.quotaReadSucceeded {
+            retriedQuotaScopes.remove(scope)
+        } else if shouldScheduleQuotaRetry(scope: scope, messages: next.snapshot.messages) {
+            scheduleQuotaRetry(scope: scope)
+        }
+    }
+
+    private func shouldScheduleQuotaRetry(scope: RuntimeScope, messages: [String]) -> Bool {
+        Self.supportsQuotaAutoRetry(scope)
+            && visibleRuntimeScopes.contains(scope)
+            && !retriedQuotaScopes.contains(scope)
+            && !Self.isPermanentMissingCLI(messages)
+    }
+
+    private func scheduleQuotaRetry(scope: RuntimeScope) {
+        guard quotaRetryDelay > 0 else { return }
+        retriedQuotaScopes.insert(scope)
+        quotaRetries.removeValue(forKey: scope)?.cancel()
+        let retryEpoch = epoch
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.quotaRetries.removeValue(forKey: scope)
+            guard self.active, self.epoch == retryEpoch,
+                  self.visibleRuntimeScopes.contains(scope),
+                  self.runtimes[scope]?.snapshot.quotaReadSucceeded != true else { return }
+            self.launchFast(scope: scope, kind: .quota)
+            self.publish()
+        }
+        quotaRetries[scope] = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + quotaRetryDelay, execute: work)
+    }
+
+    private static func supportsQuotaAutoRetry(_ scope: RuntimeScope) -> Bool {
+        scope == .codex || scope == .antigravity
+    }
+
+    private static func isPermanentMissingCLI(_ messages: [String]) -> Bool {
+        messages.contains { message in
+            message.contains("未检测到 agy CLI") || message.contains("未找到 codex 可执行文件")
+        }
     }
 
     private func acceptTasks(_ board: TaskBoard?, scope: RuntimeScope) {
@@ -310,10 +415,65 @@ final class UsageRefreshCoordinator {
         } else if !result.complete && statuses[leadershipKey]?.phase != .ready {
             statuses[leadershipKey, default: HomeLoadStatus()].phase = .background
         }
+        rebuildFallbackAggregateCache()
         publish(save: true)
     }
 
+    func acceptWarehouseBatch(_ batch: WarehouseViewBatchPublication) {
+        if !batch.isAggregateOnly {
+            for pub in batch.perRuntime {
+                applyWarehouseRuntimePublication(pub)
+            }
+            let leadershipKey = HomeDataKey(scope: nil, kind: .leadership)
+            if let value = batch.leadership, value.defaultReport != nil {
+                leadership = value
+                statuses[leadershipKey] = HomeLoadStatus(
+                    phase: batch.isTodayPending ? .cached : .ready,
+                    observedAt: value.refreshedAt,
+                    hasDetails: true,
+                    historyError: nil,
+                    isTodayPending: batch.isTodayPending,
+                    missingSources: batch.leadershipMissingSources,
+                    isBackfilling: !batch.isFullyConverged
+                )
+            } else if !batch.isFullyConverged && statuses[leadershipKey]?.observedAt == nil {
+                statuses[leadershipKey, default: HomeLoadStatus()].phase = .background
+            }
+        }
+
+        if batch.aggregateScopes == visibleRuntimeScopes {
+            cachedAggregateLocal = batch.aggregateLocal
+            cachedAggregateScopes = batch.aggregateScopes
+        } else if !batch.isAggregateOnly {
+            rebuildFallbackAggregateCache()
+        }
+
+        publish(save: !batch.isAggregateOnly && !batch.isTodayPending)
+    }
+
     func acceptWarehousePublication(_ pub: WarehouseViewPublication) {
+        applyWarehouseRuntimePublication(pub)
+
+        let leadershipKey = HomeDataKey(scope: nil, kind: .leadership)
+        if let value = pub.leadership, value.defaultReport != nil {
+            leadership = value
+            statuses[leadershipKey] = HomeLoadStatus(
+                phase: pub.isTodayPending ? .cached : .ready,
+                observedAt: value.refreshedAt,
+                hasDetails: true,
+                historyError: nil,
+                isTodayPending: pub.isTodayPending,
+                missingSources: pub.leadershipMissingSources,
+                isBackfilling: !pub.isFullyConverged
+            )
+        } else if !pub.isFullyConverged && statuses[leadershipKey]?.observedAt == nil {
+            statuses[leadershipKey, default: HomeLoadStatus()].phase = .background
+        }
+        rebuildFallbackAggregateCache()
+        publish(save: !pub.isTodayPending)
+    }
+
+    private func applyWarehouseRuntimePublication(_ pub: WarehouseViewPublication) {
         let scope = pub.scope
         let key = HomeDataKey(scope: scope, kind: .local)
         if let local = pub.local {
@@ -333,23 +493,6 @@ final class UsageRefreshCoordinator {
         } else if statuses[key]?.observedAt == nil {
             statuses[key] = HomeLoadStatus(phase: .unavailable, observedAt: nil, hasDetails: true)
         }
-
-        let leadershipKey = HomeDataKey(scope: nil, kind: .leadership)
-        if let value = pub.leadership, value.defaultReport != nil {
-            leadership = value
-            statuses[leadershipKey] = HomeLoadStatus(
-                phase: pub.isTodayPending ? .cached : .ready,
-                observedAt: value.refreshedAt,
-                hasDetails: true,
-                historyError: nil,
-                isTodayPending: pub.isTodayPending,
-                missingSources: pub.leadershipMissingSources,
-                isBackfilling: !pub.isFullyConverged
-            )
-        } else if !pub.isFullyConverged && statuses[leadershipKey]?.observedAt == nil {
-            statuses[leadershipKey, default: HomeLoadStatus()].phase = .background
-        }
-        publish(save: !pub.isTodayPending)
     }
 
     private func startHistory() {
@@ -357,17 +500,23 @@ final class UsageRefreshCoordinator {
         if loaders.usesWarehouse {
             historyRequested = false
             let requestEpoch = epoch
-            WarehouseScheduler.shared.subscribe(context: context, forceHotCheck: true, onFailure: { [weak self] error in
-                DispatchQueue.main.async {
-                    guard let self, self.active, self.epoch == requestEpoch else { return }
-                    self.acceptHistoryFailure(error)
+            WarehouseScheduler.shared.subscribeBatch(
+                context: context,
+                visibleScopes: visibleRuntimeScopes,
+                forceHotCheck: true,
+                onFailure: { [weak self] error in
+                    DispatchQueue.main.async {
+                        guard let self, self.active, self.epoch == requestEpoch else { return }
+                        self.acceptHistoryFailure(error)
+                    }
+                },
+                onBatchUpdate: { [weak self] batch in
+                    DispatchQueue.main.async {
+                        guard let self, self.active, self.epoch == requestEpoch else { return }
+                        self.acceptWarehouseBatch(batch)
+                    }
                 }
-            }) { [weak self] pub in
-                DispatchQueue.main.async {
-                    guard let self, self.active, self.epoch == requestEpoch else { return }
-                    self.acceptWarehousePublication(pub)
-                }
-            }
+            )
             return
         }
         if loaders.usesHistoryIndex {
@@ -409,6 +558,7 @@ final class UsageRefreshCoordinator {
                     self.statuses[key, default: HomeLoadStatus()].finish(
                         at: local?.snapshot.local == nil ? nil : local?.snapshot.refreshedAt
                     )
+                    self.rebuildFallbackAggregateCache()
                     self.publish(save: true)
                 }
             }
@@ -467,7 +617,16 @@ final class UsageRefreshCoordinator {
                 isTodayPending: todayMissing
             )
         }
+        rebuildFallbackAggregateCache()
         publish()
+    }
+
+    private func rebuildFallbackAggregateCache() {
+        let values = RuntimeScope.allCases.map { runtimes[$0] ?? emptyRuntime($0) }
+        let stats = context?.statistics ?? StatisticsContext(preference: .default, now: Date())
+        let scoped = visibleRuntimeScopes.compactMap { scope in values.first { $0.scope == scope } }
+        cachedAggregateLocal = AgentUsageAggregator().aggregateLocalUsage(scoped, statistics: stats)
+        cachedAggregateScopes = visibleRuntimeScopes
     }
 
     private func emptyRuntime(_ scope: RuntimeScope) -> RuntimeUsageSnapshot {
@@ -477,25 +636,37 @@ final class UsageRefreshCoordinator {
 
     private func runtimeWith(_ old: RuntimeUsageSnapshot, local: LocalUsage?, taskBoard: TaskBoard?,
                              observedAt: Date? = nil) -> RuntimeUsageSnapshot {
-        RuntimeUsageSnapshot(scope: old.scope,
+        let nextStatus: RuntimeMenuStatus = (local != nil && !old.snapshot.quotaReadSucceeded && old.status == .unavailable)
+            ? .localOnly
+            : old.status
+        return RuntimeUsageSnapshot(scope: old.scope,
                              snapshot: old.snapshot.replacingLocal(local, observedAt: observedAt).replacingTaskBoard(taskBoard),
-                             status: old.status, quotaSourceLabel: old.quotaSourceLabel, usageSourceLabel: old.usageSourceLabel)
+                             status: nextStatus, quotaSourceLabel: old.quotaSourceLabel, usageSourceLabel: old.usageSourceLabel)
     }
 
     private func publish(save: Bool = false) {
         guard active, let context else { return }
         let values = RuntimeScope.allCases.map { runtimes[$0] ?? emptyRuntime($0) }
-        let summaries = values.map { runtimeWith($0, local: $0.snapshot.local?.homeSummary, taskBoard: nil) }
         let observedAt = statuses.values.compactMap(\.observedAt).max() ?? context.now
+        let precomputed = cachedAggregateScopes == visibleRuntimeScopes ? cachedAggregateLocal : nil
+        let aggregateSnapshot = AgentUsageAggregator().aggregate(
+            values,
+            scopes: visibleRuntimeScopes,
+            at: observedAt,
+            statistics: context.statistics,
+            precomputedWarehouseLocal: precomputed
+        )
         let snapshot = MultiRuntimeUsageSnapshot(
             refreshedAt: observedAt, runtimes: values,
-            aggregate: AgentUsageAggregator().aggregate(summaries, at: observedAt),
+            aggregate: aggregateSnapshot,
             leadership: leadership,
             statisticsIdentity: StatisticsIdentity(preference: context.statistics.preference,
                                                    resolvedIdentifier: context.statistics.resolvedIdentifier,
                                                    generation: epoch, now: context.now)
         )
-        let waiting = statuses.contains { $0.key.kind == .quota && $0.value.isWaiting }
+        let waiting = visibleRuntimeScopes.contains { scope in
+            statuses[HomeDataKey(scope: scope, kind: .quota)]?.isWaiting == true
+        }
         onChange?(HomePresentation(snapshot: snapshot, statuses: statuses, isRefreshing: waiting))
         // Do not let a fast quota-only result erase a valid local snapshot
         // before the independent restoration queue has had a chance to read it.

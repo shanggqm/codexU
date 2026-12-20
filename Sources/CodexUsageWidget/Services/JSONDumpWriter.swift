@@ -8,10 +8,18 @@ enum RuntimeLegacyQuotaCompatibility {
 
 func dumpJSON(_ snapshot: MultiRuntimeUsageSnapshot) {
     let codexSnapshot = snapshot.runtime(for: .codex)?.snapshot
+    var aggregateObject = runtimeJSONObject(snapshot.aggregate)
+    let quotaSummary = AggregateQuotaSummary.build(
+        from: snapshot.runtimes,
+        visibleScopes: snapshot.runtimes.map(\.scope),
+        now: snapshot.refreshedAt
+    )
+    aggregateObject["quotaSummary"] = aggregateQuotaSummaryJSONObject(quotaSummary)
+
     var object: [String: Any] = [
         "schemaVersion": 2,
         "refreshedAt": runtimeISOString(snapshot.refreshedAt) ?? "",
-        "aggregate": runtimeJSONObject(snapshot.aggregate),
+        "aggregate": aggregateObject,
         "runtimes": snapshot.runtimes.map { runtimeJSONObject($0) },
         "leadership": leadershipJSONObject(snapshot.leadership),
         "compat": [
@@ -27,6 +35,40 @@ func dumpJSON(_ snapshot: MultiRuntimeUsageSnapshot) {
        let text = String(data: data, encoding: .utf8) {
         print(text)
     }
+}
+
+private func aggregateQuotaSummaryJSONObject(_ summary: AggregateQuotaSummary) -> [String: Any] {
+    [
+        "availableQuotaCount": summary.availableQuotaCount,
+        "totalRuntimeCount": summary.totalRuntimeCount,
+        "aggregateStatus": summary.aggregateStatus.rawValue,
+        "allAuthoritativelyUnlimited": summary.allAuthoritativelyUnlimited,
+        "lowestFiveHour": summary.lowestFiveHour.map(runtimeJSONObject) ?? NSNull(),
+        "lowestSevenDay": summary.lowestSevenDay.map(runtimeJSONObject) ?? NSNull(),
+        "lowestMonthly": summary.lowestMonthly.map(runtimeJSONObject) ?? NSNull(),
+        "earliestResetAt": runtimeJSONValue(runtimeISOString(summary.earliestResetAt)),
+        "bottleneck": summary.bottleneck.map { b in
+            [
+                "scope": b.scope.runtimeId,
+                "groupName": runtimeJSONValue(b.groupName),
+                "windowLabel": b.windowLabel,
+                "remainingPercent": b.remainingPercent,
+                "resetsAt": runtimeJSONValue(runtimeISOString(b.resetsAt))
+            ] as [String: Any]
+        } ?? NSNull(),
+        "runtimes": summary.rows.map { row in
+            [
+                "scope": row.scope.runtimeId,
+                "status": row.status.rawValue,
+                "quotaReadSucceeded": row.quotaReadSucceeded,
+                "isAuthoritativelyUnlimited": row.isAuthoritativelyUnlimited,
+                "fiveHour": row.fiveHour.map(runtimeJSONObject) ?? NSNull(),
+                "sevenDay": row.sevenDay.map(runtimeJSONObject) ?? NSNull(),
+                "monthly": row.monthly.map(runtimeJSONObject) ?? NSNull(),
+                "secondaryGroupSummary": runtimeJSONValue(row.secondaryGroupSummary)
+            ] as [String: Any]
+        }
+    ]
 }
 
 private func leadershipJSONObject(_ snapshot: LeadershipDashboardSnapshot) -> [String: Any] {
@@ -116,6 +158,18 @@ private func runtimeJSONObject(_ snapshot: UsageSnapshot) -> [String: Any] {
         "sevenDay": snapshot.sevenDayQuota.map(runtimeJSONObject) ?? NSNull(),
         "monthly": snapshot.monthlyQuota.map(runtimeJSONObject) ?? NSNull()
     ] as [String: Any]
+    if let groups = snapshot.quotaGroups {
+        object["quotaGroups"] = groups.map { group in
+            [
+                "id": group.id,
+                "name": group.name,
+                "isPrimary": group.isPrimary,
+                "fiveHour": group.fiveHourQuota.map(runtimeJSONObject) ?? NSNull(),
+                "sevenDay": group.sevenDayQuota.map(runtimeJSONObject) ?? NSNull(),
+                "modelSummary": runtimeJSONValue(group.modelSummary)
+            ] as [String: Any]
+        }
+    }
     object["messages"] = snapshot.messages
     return object
 }
@@ -288,6 +342,69 @@ private func runtimeJSONObject(_ performance: ModelInferencePerformance) -> [Str
         "period": performance.period.rawValue,
         "coverageDayCount": performance.coverageDayCount,
         "totalCallCount": performance.totalCallCount,
+        "totalOutputTokens": performance.totalOutputTokens,
+        "totalReasoningOutputTokens": performance.totalReasoningOutputTokens,
+        "totalVisibleOutputTokens": performance.totalVisibleOutputTokens,
+        "overallReasoningTokenShare": performance.overallReasoningTokenShare,
+        "overallReasoningTriggerRate": runtimeJSONValue(performance.overallReasoningTriggerRate),
+        "usWorkdayStartHour": runtimeJSONValue(performance.usWorkdayStartHour),
+        "comboDrifts": (performance.comboDrifts ?? []).map { drift in
+            [
+                "id": drift.id,
+                "model": drift.model,
+                "effort": drift.effort,
+                "totalCallCount": drift.totalCallCount,
+                "baselineThroughput": drift.baselineThroughput,
+                "baselineReasoningShare": drift.baselineReasoningShare,
+                "baselineP50ReasoningTokens": drift.baselineP50ReasoningTokens,
+                "baselineTriggerRate": drift.baselineTriggerRate,
+                "currentLevel": drift.currentLevel.rawValue,
+                "currentRiskScore": runtimeJSONValue(drift.currentRiskScore),
+                "currentShareDeltaPercent": runtimeJSONValue(drift.currentShareDeltaPercent),
+                "currentThroughputDeltaPercent": runtimeJSONValue(drift.currentThroughputDeltaPercent),
+                "currentExpectedReasoningShare": runtimeJSONValue(drift.currentExpectedReasoningShare),
+                "currentDistinctSessionCount": runtimeJSONValue(drift.currentDistinctSessionCount),
+                "currentIsSingleSessionCapped": runtimeJSONValue(drift.currentIsSingleSessionCapped),
+                "baselineVolatilityCV": runtimeJSONValue(drift.baselineVolatilityCV),
+                "fastestHourOfDay": runtimeJSONValue(drift.fastestHourOfDay),
+                "slowestHourOfDay": runtimeJSONValue(drift.slowestHourOfDay),
+                "riskyHoursOfDay": drift.riskyHoursOfDay,
+                "hourlyBucketCount": drift.hourlyBuckets.count,
+                "dailyBucketCount": drift.dailyBuckets.count,
+                "intradayBucketCount": drift.intradayHourlyBuckets.count
+            ] as [String: Any]
+        },
+        "contextScopes": (performance.contextScopes ?? []).map { scope in
+            [
+                "id": scope.id,
+                "model": runtimeJSONValue(scope.model),
+                "effort": runtimeJSONValue(scope.effort),
+                "totalSampleCount": scope.totalSampleCount,
+                "cacheImpactSampleCount": scope.cacheImpactSampleCount,
+                "cacheMissSlowdownMultiplier": runtimeJSONValue(scope.cacheMissSlowdownMultiplier),
+                "cacheMissAverageUncachedTokens": runtimeJSONValue(scope.cacheMissAverageUncachedTokens),
+                "buckets": scope.buckets.map { b in
+                    [
+                        "id": b.id,
+                        "callCount": b.callCount,
+                        "p50DurationSeconds": b.p50DurationSeconds,
+                        "p90DurationSeconds": b.p90DurationSeconds,
+                        "effectiveOutputTokensPerSecond": b.effectiveOutputTokensPerSecond,
+                        "averageCacheHitRate": b.averageCacheHitRate
+                    ] as [String: Any]
+                },
+                "cacheImpactTiers": scope.cacheImpactTiers.map { t in
+                    [
+                        "kind": t.kind.rawValue,
+                        "callCount": t.callCount,
+                        "p50DurationSeconds": t.p50DurationSeconds,
+                        "p90DurationSeconds": t.p90DurationSeconds,
+                        "effectiveOutputTokensPerSecond": t.effectiveOutputTokensPerSecond,
+                        "averageUncachedInputTokens": t.averageUncachedInputTokens
+                    ] as [String: Any]
+                }
+            ] as [String: Any]
+        },
         "groups": performance.groups.map { group in
             [
                 "id": group.id,
@@ -299,8 +416,20 @@ private func runtimeJSONObject(_ performance: ModelInferencePerformance) -> [Str
                 "p50DurationSeconds": group.p50DurationSeconds,
                 "p90DurationSeconds": group.p90DurationSeconds,
                 "effectiveOutputTokensPerSecond": group.effectiveOutputTokensPerSecond,
+                "visibleOutputTokensPerSecond": group.visibleOutputTokensPerSecond,
                 "outputTokens": group.outputTokens,
-                "reasoningOutputTokens": group.reasoningOutputTokens
+                "reasoningOutputTokens": group.clampedReasoningOutputTokens,
+                "visibleOutputTokens": group.visibleOutputTokens,
+                "reasoningTokenShare": group.reasoningTokenShare,
+                "averageOutputTokensPerCall": group.averageOutputTokensPerCall,
+                "averageReasoningTokensPerCall": group.averageReasoningTokensPerCall,
+                "averageVisibleOutputTokensPerCall": group.averageVisibleOutputTokensPerCall,
+                "reasoningCallCount": runtimeJSONValue(group.reasoningCallCount),
+                "reasoningTriggerRate": runtimeJSONValue(group.reasoningTriggerRate),
+                "p50ReasoningTokens": runtimeJSONValue(group.p50ReasoningTokens),
+                "p90ReasoningTokens": runtimeJSONValue(group.p90ReasoningTokens),
+                "p50VisibleOutputTokens": runtimeJSONValue(group.p50VisibleOutputTokens),
+                "p90VisibleOutputTokens": runtimeJSONValue(group.p90VisibleOutputTokens)
             ] as [String: Any]
         }
     ] as [String: Any]

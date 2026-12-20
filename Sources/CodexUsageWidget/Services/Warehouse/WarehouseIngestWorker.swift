@@ -11,6 +11,8 @@ struct WarehouseIngestStepResult {
     let promotedParent: DiscoveredSourceMeta?
     var awaitingNewline: Bool = false
     var invalidatedSourcePKs: [Int64] = []
+    var inferenceChanged: Bool = false
+    var leadershipChanged: Bool = false
 }
 
 private final class PendingSourceRebuild {
@@ -88,6 +90,7 @@ private final class PendingSourceRebuild {
                 cur.totalTokens += delta.totalTokens
                 cur.billableCachedTokens += delta.billableCachedTokens
                 cur.billableCacheWriteTokens += delta.billableCacheWriteTokens
+                cur.billableCacheWrite1hTokens += delta.billableCacheWrite1hTokens
                 cur.eventCount += delta.eventCount
                 cur.lastActiveMs = max(cur.lastActiveMs, delta.lastActiveMs)
                 usageByKey[key] = cur
@@ -108,7 +111,18 @@ private final class PendingSourceRebuild {
         }
         inferences.append(contentsOf: response.inferenceSamples)
         for iv in response.leadershipIntervals {
-            intervalsByUID[iv.intervalUID] = iv
+            if let existing = intervalsByUID[iv.intervalUID] {
+                intervalsByUID[iv.intervalUID] = WarehouseLeadershipInterval(
+                    intervalUID: iv.intervalUID, runtime: iv.runtime,
+                    workerID: iv.workerID, workerKind: iv.workerKind,
+                    projectKey: iv.projectKey, projectName: iv.projectName,
+                    startMs: min(existing.startMs, iv.startMs),
+                    endMs: max(existing.endMs, iv.endMs),
+                    quality: iv.quality, isAutonomous: iv.isAutonomous
+                )
+            } else {
+                intervalsByUID[iv.intervalUID] = iv
+            }
         }
     }
 }
@@ -167,7 +181,8 @@ final class WarehouseIngestWorker {
            existing.threadModel == meta.threadModel,
            existing.projectKey == meta.projectKey,
            existing.sourceKind == meta.sourceKind,
-           existing.automationID == meta.automationID {
+           existing.automationID == meta.automationID,
+           (meta.parentLogicalID == nil || existing.parentLogicalID == meta.parentLogicalID) {
             cursor = existing
         } else {
             let pk = try store.transaction { try store.upsertDiscoveredSource(meta) }
@@ -400,7 +415,8 @@ final class WarehouseIngestWorker {
                 activeRebuilds.removeValue(forKey: sourcePK)
                 return WarehouseIngestStepResult(processed: true, sourcePK: sourcePK, runtime: meta.runtime,
                                                  completedSource: true, dataChanged: true, readBytes: response.readBytes,
-                                                 promotedParent: nil, awaitingNewline: false, invalidatedSourcePKs: invalidated)
+                                                 promotedParent: nil, awaitingNewline: false, invalidatedSourcePKs: invalidated,
+                                                 inferenceChanged: meta.runtime == "codex", leadershipChanged: true)
             } else {
                 let commitRes = try commitIncrementalBatch(
                     sourcePK: sourcePK, cursor: cursor, meta: meta, response: response, nowMs: nowMs
@@ -409,7 +425,9 @@ final class WarehouseIngestWorker {
                                                  completedSource: response.reachedEOF, dataChanged: commitRes.dataChanged,
                                                  readBytes: response.readBytes, promotedParent: nil,
                                                  awaitingNewline: response.awaitingNewline,
-                                                 invalidatedSourcePKs: commitRes.invalidatedSourcePKs)
+                                                 invalidatedSourcePKs: commitRes.invalidatedSourcePKs,
+                                                 inferenceChanged: commitRes.inferenceChanged,
+                                                 leadershipChanged: commitRes.leadershipChanged)
             }
         }
     }
@@ -422,13 +440,16 @@ final class WarehouseIngestWorker {
         meta: DiscoveredSourceMeta,
         response: WarehouseParseResponse,
         nowMs: Int64
-    ) throws -> (dataChanged: Bool, invalidatedSourcePKs: [Int64]) {
+    ) throws -> (dataChanged: Bool, inferenceChanged: Bool, leadershipChanged: Bool, invalidatedSourcePKs: [Int64]) {
         let stampJSON = encodeStamp(response.nextStamp)
         var dataChanged = false
+        var inferenceChanged = false
+        var leadershipChanged = false
         var invalidatedPKs: [Int64] = []
 
         try store.transaction {
-            if meta.runtime == "codex" {
+            switch meta.runtime {
+            case "codex":
                 for bucket in response.codexUsageDeltas {
                     try upsertUsageBucket(sourcePK: sourcePK, runtime: "codex", delta: bucket)
                     dataChanged = true
@@ -439,7 +460,12 @@ final class WarehouseIngestWorker {
                 if !response.rawInferenceHashesAppended.isEmpty {
                     try store.appendSignatureChunks(sourcePK: sourcePK, kind: "inference", newBytes: response.rawInferenceHashesAppended)
                 }
-            } else {
+            case "antigravity":
+                for bucket in response.codexUsageDeltas {
+                    try upsertUsageBucket(sourcePK: sourcePK, runtime: "antigravity", delta: bucket)
+                    dataChanged = true
+                }
+            case "claude-code":
                 let claudeRes = try filterAndRecordClaudeMessagesIncremental(
                     sourcePK: sourcePK, locatorRank: meta.locatorRank, deltas: response.claudeMessageDeltas
                 )
@@ -448,6 +474,8 @@ final class WarehouseIngestWorker {
                     try upsertUsageBucket(sourcePK: sourcePK, runtime: "claude-code", delta: bucket)
                     dataChanged = true
                 }
+            default:
+                break
             }
 
             for ts in response.toolSkillDeltas {
@@ -457,14 +485,17 @@ final class WarehouseIngestWorker {
             for inf in response.inferenceSamples {
                 try insertInferenceSample(sourcePK: sourcePK, sample: inf)
                 dataChanged = true
+                inferenceChanged = true
             }
             for iv in response.leadershipIntervals {
                 try upsertLeadershipInterval(sourcePK: sourcePK, interval: iv)
                 dataChanged = true
+                leadershipChanged = true
             }
 
             if let minInf = response.minInferenceCompletedMs {
                 try updateMinInferenceRecordingStart(minInf)
+                inferenceChanged = true
             }
 
             let nextSawToken = cursor.sawTokenEvent || response.sawTokenEvent
@@ -499,7 +530,7 @@ final class WarehouseIngestWorker {
                 invalidatedPKs.append(contentsOf: try invalidateUnlockedForkChildren(parentLogicalID: meta.logicalID))
             }
         }
-        return (dataChanged, invalidatedPKs)
+        return (dataChanged, inferenceChanged, leadershipChanged, invalidatedPKs)
     }
 
     // MARK: - Atomic Single-Source Memory-Buffered Rebuild (Zero DB is_staging)
@@ -527,13 +558,15 @@ final class WarehouseIngestWorker {
                 try store.execute("DELETE FROM source_sig_chunk WHERE source_pk = ?", [.integer(sourcePK)])
 
                 for bucket in buffer.usageByKey.values {
-                    try upsertUsageBucket(sourcePK: sourcePK, runtime: "codex", delta: bucket)
+                    try upsertUsageBucket(sourcePK: sourcePK, runtime: meta.runtime, delta: bucket)
                 }
-                if !buffer.rawTokenHashes.isEmpty {
-                    try store.appendSignatureChunks(sourcePK: sourcePK, kind: "token", newBytes: buffer.rawTokenHashes)
-                }
-                if !buffer.rawInferenceHashes.isEmpty {
-                    try store.appendSignatureChunks(sourcePK: sourcePK, kind: "inference", newBytes: buffer.rawInferenceHashes)
+                if meta.runtime == "codex" {
+                    if !buffer.rawTokenHashes.isEmpty {
+                        try store.appendSignatureChunks(sourcePK: sourcePK, kind: "token", newBytes: buffer.rawTokenHashes)
+                    }
+                    if !buffer.rawInferenceHashes.isEmpty {
+                        try store.appendSignatureChunks(sourcePK: sourcePK, kind: "inference", newBytes: buffer.rawInferenceHashes)
+                    }
                 }
             }
 
@@ -798,9 +831,9 @@ final class WarehouseIngestWorker {
                 project_key, project_name,
                 input_tokens, cached_input_tokens, cache_write_tokens,
                 output_tokens, reasoning_output_tokens, total_tokens,
-                billable_cached_tokens, billable_cache_write_tokens,
+                billable_cached_tokens, billable_cache_write_tokens, billable_cache_write_1h_tokens,
                 event_count, last_active_ms
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(source_pk, utc_15m_bucket, model, service_tier, is_long_context, project_key)
             DO UPDATE SET
                 input_tokens = input_tokens + excluded.input_tokens,
@@ -811,6 +844,7 @@ final class WarehouseIngestWorker {
                 total_tokens = total_tokens + excluded.total_tokens,
                 billable_cached_tokens = billable_cached_tokens + excluded.billable_cached_tokens,
                 billable_cache_write_tokens = billable_cache_write_tokens + excluded.billable_cache_write_tokens,
+                billable_cache_write_1h_tokens = billable_cache_write_1h_tokens + excluded.billable_cache_write_1h_tokens,
                 event_count = event_count + excluded.event_count,
                 last_active_ms = MAX(last_active_ms, excluded.last_active_ms),
                 project_name = excluded.project_name
@@ -821,6 +855,7 @@ final class WarehouseIngestWorker {
                 .integer(delta.inputTokens), .integer(delta.cachedInputTokens), .integer(delta.cacheWriteTokens),
                 .integer(delta.outputTokens), .integer(delta.reasoningOutputTokens), .integer(delta.totalTokens),
                 .integer(delta.billableCachedTokens), .integer(delta.billableCacheWriteTokens),
+                .integer(delta.billableCacheWrite1hTokens),
                 .integer(Int64(delta.eventCount)), .integer(delta.lastActiveMs)
             ])
     }
@@ -843,23 +878,32 @@ final class WarehouseIngestWorker {
     }
 
     private func insertInferenceSample(sourcePK: Int64, sample: WarehouseInferenceSample) throws {
+        let safeInput = max(0, sample.inputTokens)
+        let safeCached = min(max(0, sample.cachedInputTokens), safeInput)
         try store.execute("""
             INSERT OR REPLACE INTO dwd_inference_sample_35d(
-                source_pk, seq, completed_at_ms, model, effort, duration_ms, output_tokens, reasoning_tokens
-            ) VALUES (?,?,?,?,?,?,?,?)
+                source_pk, seq, completed_at_ms, model, effort, duration_ms, output_tokens, reasoning_tokens,
+                input_tokens, cached_input_tokens
+            ) VALUES (?,?,?,?,?,?,?,?,?,?)
             """, [
                 .integer(sourcePK), .integer(Int64(sample.seq)), .integer(sample.completedAtMs),
                 .text(sample.model), .text(sample.effort), .integer(sample.durationMs),
-                .integer(sample.outputTokens), .integer(sample.reasoningTokens)
+                .integer(sample.outputTokens), .integer(sample.reasoningTokens),
+                .integer(safeInput), .integer(safeCached)
             ])
     }
 
     private func upsertLeadershipInterval(sourcePK: Int64, interval: WarehouseLeadershipInterval) throws {
         try store.execute("""
-            INSERT OR REPLACE INTO dwd_leadership_interval_35d(
+            INSERT INTO dwd_leadership_interval_35d(
                 source_pk, interval_uid, runtime, worker_id, worker_kind,
                 project_key, project_name, start_ms, end_ms, quality, is_autonomous
             ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(source_pk, interval_uid) DO UPDATE SET
+                start_ms = MIN(start_ms, excluded.start_ms),
+                end_ms = MAX(end_ms, excluded.end_ms),
+                project_key = excluded.project_key,
+                project_name = excluded.project_name
             """, [
                 .integer(sourcePK), .text(interval.intervalUID), .text(interval.runtime),
                 .text(interval.workerID), .text(interval.workerKind),

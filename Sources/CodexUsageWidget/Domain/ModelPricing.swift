@@ -6,6 +6,7 @@ struct ModelTokenPrice: Decodable {
     let inputPerMillion: Double
     let cachedInputPerMillion: Double
     let cacheWriteInputPerMillion: Double
+    let cacheWrite1hInputPerMillion: Double?
     let outputPerMillion: Double
     let tierMultipliers: [String: Double]
     let longContextThreshold: Int64?
@@ -32,15 +33,24 @@ struct ModelTokenPrice: Decodable {
         return usesReferencePricing || tierMultipliers[tier.isEmpty ? "default" : tier] == nil
     }
 
-    func estimate(input: Int64, cached: Int64, write: Int64, output: Int64, serviceTier: String?) -> Double {
+    func estimate(
+        input: Int64,
+        cached: Int64,
+        write: Int64,
+        write1h: Int64 = 0,
+        output: Int64,
+        serviceTier: String?
+    ) -> Double {
         let input = max(0, input)
         let cached = min(input, max(0, cached))
         let write = min(input - cached, max(0, write))
+        let write1h = min(write, max(0, write1h))
         let long = longContextThreshold.map { input > $0 } ?? false
         return estimatePreClamped(
             input: input,
             billableCached: cached,
             billableWrite: write,
+            billableWrite1h: write1h,
             output: output,
             serviceTier: serviceTier,
             isLongContext: long
@@ -53,6 +63,7 @@ struct ModelTokenPrice: Decodable {
         input: Int64,
         billableCached: Int64,
         billableWrite: Int64,
+        billableWrite1h: Int64 = 0,
         output: Int64,
         serviceTier: String?,
         isLongContext: Bool
@@ -60,6 +71,9 @@ struct ModelTokenPrice: Decodable {
         let input = max(0, input)
         let cached = min(input, max(0, billableCached))
         let write = min(input - cached, max(0, billableWrite))
+        let write1h = min(write, max(0, billableWrite1h))
+        let write5m = write - write1h
+        let write1hRate = cacheWrite1hInputPerMillion ?? cacheWriteInputPerMillion
         let tier = serviceTier?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "default"
         let fast = tier == "priority" || tier == "fast"
         let multiplier = isLongContext && fast && !fastSupportsLongContext ? 1 : (tierMultipliers[tier] ?? 1)
@@ -67,7 +81,8 @@ struct ModelTokenPrice: Decodable {
         let outputMultiplier = multiplier * (isLongContext ? longContextOutputMultiplier ?? 1 : 1)
         return (Double(input - cached - write) * inputPerMillion
             + Double(cached) * cachedInputPerMillion
-            + Double(write) * cacheWriteInputPerMillion) / 1_000_000 * inputMultiplier
+            + Double(write5m) * cacheWriteInputPerMillion
+            + Double(write1h) * write1hRate) / 1_000_000 * inputMultiplier
             + Double(max(0, output)) / 1_000_000 * outputPerMillion * outputMultiplier
     }
 }
@@ -100,12 +115,13 @@ struct ModelPricingCatalog: Decodable {
         return price
     }
 
-    /// Signature of longContextThreshold assignments only; pure rate changes leave this unchanged
-    /// and trigger zero-reparse in-memory repricing.
+    /// Signature of longContextThreshold assignments only; pure rate changes or adding models
+    /// without a long-context threshold leave this unchanged and trigger zero-reparse in-memory repricing.
     var thresholdSignature: String {
         let parts = models
+            .filter { $0.longContextThreshold != nil }
             .sorted { $0.model < $1.model }
-            .map { "\($0.model):\($0.longContextThreshold.map(String.init) ?? "none")" }
+            .map { "\($0.model):\($0.longContextThreshold!)" }
         return "\(referenceModel)|" + parts.joined(separator: ",")
     }
 }

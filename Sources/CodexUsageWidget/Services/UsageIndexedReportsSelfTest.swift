@@ -56,7 +56,20 @@ enum UsageIndexedReportsSelfTest {
             guard let result = try store.archivePresentation(context: context, statistics: statistics, includeDetails: true) else { throw UsageIndexError.cacheInvalid }
             try check(result.local.toolUsages.first?.callCount == 7 && result.local.skillUsages.first?.loadCount == 1)
             phase = "inference"
-            let expected = ModelInferencePerformanceBuilder.makeHistory(samples: parsed.inferenceSamples,
+            let expectedRows = parsed.inferenceSamples.map {
+                ModelInferenceSampleRow(
+                    completedAt: $0.completedAt,
+                    durationSeconds: $0.durationSeconds,
+                    outputTokens: $0.outputTokens,
+                    reasoningOutputTokens: $0.reasoningOutputTokens,
+                    inputTokens: $0.inputTokens,
+                    cachedInputTokens: $0.cachedInputTokens,
+                    model: $0.model,
+                    effort: $0.effort,
+                    sourceID: "source-0"
+                )
+            }
+            let expected = ModelInferencePerformanceBuilder.makeHistory(rows: expectedRows,
                 recordingStartedAt: parsed.inferenceSamples.map(\.completedAt).min()!, dayStart: statistics.startOfDay(for: now), calendar: statistics.calendar)
             try check(result.local.inferencePerformance == expected)
             phase = "leadership"

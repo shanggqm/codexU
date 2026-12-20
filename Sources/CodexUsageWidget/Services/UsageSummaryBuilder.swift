@@ -125,7 +125,7 @@ extension UsageIndexStore {
                     model = resolvedModelUsageName(turnContextModel: delta.model, threadModel: next.model); tier = delta.serviceTier
                 case .claudeToken(let delta):
                     if delta.messageId != nil, try !claudeOwnsMessage(source: cursor.source, key: logicalKey, revision: cursor.revision) { continue }
-                    tokens = delta.tokens; date = delta.date; model = delta.model; tier = nil
+                    tokens = delta.tokens; date = delta.date; model = delta.model; tier = delta.serviceTier
                     project = delta.projectPath.isEmpty ? "Claude Code" : delta.projectPath
                 default: throw UsageIndexError.cacheInvalid
                 }
@@ -139,7 +139,7 @@ extension UsageIndexStore {
                                            [.text(cursor.projectionID), .text(day), .text(dimension)], limit: 1).first?.first?.text {
                     contribution = try JSONDecoder().decode(UsageDayContribution.self, from: Data(previous.utf8))
                 }
-                let priced = cursor.runtime == "claude-code" ? priceArchivedClaude(tokens: tokens, model: model)
+                let priced = cursor.runtime == "claude-code" ? priceArchivedClaude(tokens: tokens, model: model, serviceTier: tier)
                     : priceArchivedContribution(UsageDayContribution(model: model, serviceTier: tier, tokens: tokens, events: 1))
                 try accumulateProject(projection: cursor.projectionID, path: project, date: date, priced: priced, statistics: statistics)
                 contribution.tokens = try checkedTokenSum(contribution.tokens, tokens)
@@ -187,6 +187,7 @@ func checkedTokenSum(_ a: TokenBreakdown, _ b: TokenBreakdown) throws -> TokenBr
     }
     return try TokenBreakdown(inputTokens: sum(a.inputTokens, b.inputTokens), cachedInputTokens: sum(a.cachedInputTokens, b.cachedInputTokens),
         cacheWriteInputTokens: sum(a.cacheWriteInputTokens, b.cacheWriteInputTokens),
+        cacheWrite1hInputTokens: sum(a.cacheWrite1hInputTokens, b.cacheWrite1hInputTokens),
         outputTokens: sum(a.outputTokens, b.outputTokens), reasoningOutputTokens: sum(a.reasoningOutputTokens, b.reasoningOutputTokens),
         totalTokens: sum(a.totalTokens, b.totalTokens))
 }

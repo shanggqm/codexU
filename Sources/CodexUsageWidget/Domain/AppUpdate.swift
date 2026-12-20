@@ -279,6 +279,175 @@ struct AppUpdateCache: Codable, Equatable {
     let result: AppUpdateResult
 }
 
+enum AppUpdatePromptPolicy {
+    static let snoozeDuration: TimeInterval = 24 * 60 * 60
+
+    static func shouldAutoPrompt(
+        result: AppUpdateResult,
+        skippedVersion: String?,
+        lastPromptedVersion: String?,
+        snoozedUntil: Date?,
+        now: Date = Date()
+    ) -> Bool {
+        guard result.status == .updateAvailable,
+              let version = result.latestVersionLabel,
+              !version.isEmpty
+        else {
+            return false
+        }
+        if skippedVersion == version {
+            return false
+        }
+        if lastPromptedVersion != version {
+            return true
+        }
+        guard let snoozedUntil else {
+            return false
+        }
+        return now >= snoozedUntil
+    }
+}
+
+struct AppUpdateReleaseNotesItem: Equatable, Identifiable {
+    enum Kind: Equatable {
+        case heading
+        case bullet
+        case paragraph
+    }
+
+    let id: Int
+    let kind: Kind
+    let text: String
+}
+
+enum AppUpdateReleaseNotesFormatter {
+    static let maximumItems = 24
+    static let maximumLineCharacters = 220
+
+    static func items(from rawBody: String) -> [AppUpdateReleaseNotesItem] {
+        let normalized = rawBody
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        var results: [AppUpdateReleaseNotesItem] = []
+        var inCodeBlock = false
+        var skippingTechnicalSection = false
+
+        for rawLine in normalized.components(separatedBy: "\n") {
+            if results.count >= maximumItems {
+                break
+            }
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("```") {
+                inCodeBlock.toggle()
+                continue
+            }
+            if inCodeBlock || trimmed.isEmpty {
+                continue
+            }
+            if trimmed.hasPrefix("<!--") || trimmed == "---" || trimmed == "***" || trimmed == "___" {
+                continue
+            }
+            // Skip raw markdown tables (typically checksum / asset SHA-256 tables).
+            if trimmed.hasPrefix("|") && trimmed.hasSuffix("|") {
+                continue
+            }
+
+            if trimmed.hasPrefix("#") {
+                let heading = cleanInlineMarkdown(
+                    trimmed.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)
+                )
+                guard !heading.isEmpty else { continue }
+                let lower = heading.lowercased()
+                if lower.contains("checksum") || lower.contains("sha256") || lower.contains("sha-256") || lower.contains("校验") {
+                    skippingTechnicalSection = true
+                    continue
+                }
+                skippingTechnicalSection = false
+                results.append(AppUpdateReleaseNotesItem(
+                    id: results.count,
+                    kind: .heading,
+                    text: clip(heading)
+                ))
+                continue
+            }
+
+            if skippingTechnicalSection {
+                continue
+            }
+
+            if let bulletBody = extractBullet(from: trimmed) {
+                let cleaned = cleanInlineMarkdown(bulletBody)
+                guard !cleaned.isEmpty, !looksLikeChecksumLine(cleaned) else { continue }
+                results.append(AppUpdateReleaseNotesItem(
+                    id: results.count,
+                    kind: .bullet,
+                    text: clip(cleaned)
+                ))
+                continue
+            }
+
+            let cleaned = cleanInlineMarkdown(trimmed)
+            guard !cleaned.isEmpty, !looksLikeChecksumLine(cleaned) else { continue }
+            results.append(AppUpdateReleaseNotesItem(
+                id: results.count,
+                kind: .paragraph,
+                text: clip(cleaned)
+            ))
+        }
+        return results
+    }
+
+    private static func extractBullet(from line: String) -> String? {
+        for prefix in ["- ", "* ", "• ", "+ "] {
+            if line.hasPrefix(prefix) {
+                return String(line.dropFirst(prefix.count))
+            }
+        }
+        // Match ordered lists like "1. Item"
+        let digits = line.prefix(while: \.isNumber)
+        if !digits.isEmpty, digits.count <= 2 {
+            let rest = line.dropFirst(digits.count)
+            if rest.hasPrefix(". ") {
+                return String(rest.dropFirst(2))
+            }
+        }
+        return nil
+    }
+
+    private static func cleanInlineMarkdown(_ input: String) -> String {
+        var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Strip leading blockquote marker
+        while text.hasPrefix(">") {
+            text = String(text.dropFirst()).trimmingCharacters(in: .whitespaces)
+        }
+        // Replace markdown links [label](url) with label
+        if let regex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\([^)]+\)"#) {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            text = regex.stringByReplacingMatches(in: text, range: range, withTemplate: "$1")
+        }
+        text = text
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .replacingOccurrences(of: "`", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text
+    }
+
+    private static func looksLikeChecksumLine(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        if lower.contains(".sha256") { return true }
+        // 64-char hex SHA-256 hash prefix
+        let firstToken = lower.split(separator: " ").first.map(String.init) ?? ""
+        return firstToken.count == 64 && firstToken.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
+    }
+
+    private static func clip(_ text: String) -> String {
+        guard text.count > maximumLineCharacters else { return text }
+        let idx = text.index(text.startIndex, offsetBy: maximumLineCharacters - 1)
+        return String(text[..<idx]) + "…"
+    }
+}
+
 enum AppUpdateSelfTest {
     static func run() -> Bool {
         var failures: [String] = []
@@ -349,6 +518,90 @@ enum AppUpdateSelfTest {
             expect(revalidated.status == .upToDate, "cached beta03 release should be up to date after installing beta03")
             expect(revalidated.currentVersion == "1.0.0-beta03", "revalidated cache should use the running app version")
             expect(revalidated.preferredAsset == nil, "up-to-date cache result should not keep a download asset")
+
+            // Prompt frequency & snooze policy tests
+            let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+            expect(
+                AppUpdatePromptPolicy.shouldAutoPrompt(
+                    result: result,
+                    skippedVersion: nil,
+                    lastPromptedVersion: nil,
+                    snoozedUntil: nil,
+                    now: t0
+                ),
+                "first detection of a new version should be eligible for auto-prompt"
+            )
+            expect(
+                !AppUpdatePromptPolicy.shouldAutoPrompt(
+                    result: result,
+                    skippedVersion: "1.0.0-beta03",
+                    lastPromptedVersion: nil,
+                    snoozedUntil: nil,
+                    now: t0
+                ),
+                "skipped version must never auto-prompt"
+            )
+            expect(
+                !AppUpdatePromptPolicy.shouldAutoPrompt(
+                    result: result,
+                    skippedVersion: nil,
+                    lastPromptedVersion: "1.0.0-beta03",
+                    snoozedUntil: t0.addingTimeInterval(3_600),
+                    now: t0
+                ),
+                "snoozed version must not re-prompt before snooze expires"
+            )
+            expect(
+                AppUpdatePromptPolicy.shouldAutoPrompt(
+                    result: result,
+                    skippedVersion: nil,
+                    lastPromptedVersion: "1.0.0-beta03",
+                    snoozedUntil: t0.addingTimeInterval(-1),
+                    now: t0
+                ),
+                "snoozed version should be eligible again once snooze expires"
+            )
+            expect(
+                AppUpdatePromptPolicy.shouldAutoPrompt(
+                    result: result,
+                    skippedVersion: "1.0.0-beta02",
+                    lastPromptedVersion: "1.0.0-beta02",
+                    snoozedUntil: t0.addingTimeInterval(86_400),
+                    now: t0
+                ),
+                "a strictly newer release must auto-prompt even if an older version was skipped or snoozed"
+            )
+            expect(
+                !AppUpdatePromptPolicy.shouldAutoPrompt(
+                    result: revalidated,
+                    skippedVersion: nil,
+                    lastPromptedVersion: nil,
+                    snoozedUntil: nil,
+                    now: t0
+                ),
+                "up-to-date result must not auto-prompt"
+            )
+
+            // Release notes cleaning tests
+            let sampleBody = """
+            <!-- comment -->
+            ## Highlights
+            - Added **Liquid Glass** update reminder with `NSWindow` support.
+            - See [CHANGELOG](https://github.com/shanggqm/codexU/blob/main/CHANGELOG.md) for details.
+            ### SHA256 Checksums
+            - 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef codexU.dmg
+            | File | SHA256 |
+            | --- | --- |
+            | codexU.dmg | abc |
+            ## Notes
+            1. Requires macOS 13+.
+            """
+            let formatted = AppUpdateReleaseNotesFormatter.items(from: sampleBody)
+            expect(formatted.count == 5, "release notes formatter should keep 5 clean items and skip checksum section (got \(formatted.count))")
+            expect(formatted.first?.kind == .heading && formatted.first?.text == "Highlights", "first heading should be preserved cleanly")
+            expect(formatted.contains(where: { $0.kind == .bullet && $0.text.contains("Added Liquid Glass update reminder") }), "markdown formatting should be stripped from bullets")
+            expect(formatted.contains(where: { $0.text.contains("See CHANGELOG for details.") }), "markdown links should keep display text only")
+            expect(!formatted.contains(where: { $0.text.lowercased().contains("sha256") || $0.text.contains("0123456789abcdef") }), "checksum sections and raw hashes should be stripped")
         } catch {
             failures.append("fixture decode failed: \(error.localizedDescription)")
         }

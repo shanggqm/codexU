@@ -17,5 +17,6 @@
   "author": { "name": "codexU contributors", "url": "https://github.com/shanggqm/codexU" },
   "license": "MIT",
   "source": { "type": "original", "note": "The original codexU visual baseline." },
+  "artworkMotif": "prism",
   "capabilities": ["color-tokens"]
 }

@@ -74,6 +74,7 @@ struct PaletteCatalog {
                 authorName: manifest.author.name,
                 sourceType: manifest.source.type,
                 lifecycle: manifest.lifecycle,
+                artworkMotif: manifest.artworkMotif ?? .prism,
                 isOfficial: manifest.id.hasPrefix("codexu."),
                 isDefault: manifest.id == Self.defaultPaletteID
             )

@@ -35,7 +35,7 @@ endif
 
 POWERSHELL ?= powershell.exe
 
-.PHONY: build run probe test-rate-limits test-statistics-time-zone test-token-counter test-model-pricing test-model-usage-trend test-model-inference-performance test-app-server-pipe test-task-runtime test-leadership-model test-leadership-assets test-claude-skill-paths test-codex-session-link test-performance-monitor test-phase-one-gate test-particle-animation test-palettes test-macos-compatibility memory-risk-check phase-one-check phase-one-soak install dmg dmg-arm64 dmg-intel checksum checksum-arm64 checksum-intel release release-arm64 release-intel release-all release-package release-windows release-cross-platform-check release-check notarize verify clean clean-dist
+.PHONY: build run probe test-rate-limits test-statistics-time-zone test-token-counter test-model-pricing test-wool-progress test-model-usage-trend test-model-inference-performance test-app-server-pipe test-task-runtime test-all-runtime-summary test-leadership-model test-leadership-assets test-claude-skill-paths test-codex-session-link test-codex-reader test-performance-monitor test-phase-one-gate test-particle-animation test-palettes test-macos-compatibility memory-risk-check phase-one-check phase-one-soak install dmg dmg-arm64 dmg-intel checksum checksum-arm64 checksum-intel release release-arm64 release-intel release-all release-package release-windows release-cross-platform-check release-check notarize verify clean clean-dist
 
 build: test-leadership-assets
 	rm -rf "$(APP_DIR)"
@@ -53,6 +53,8 @@ build: test-leadership-assets
 		-o "$(MACOS_DIR)/$(APP_NAME)" \
 		-framework Cocoa \
 		-framework Carbon \
+		-framework Metal \
+		-framework QuartzCore \
 		-framework SwiftUI -lsqlite3
 	codesign $(CODESIGN_FLAGS) "$(APP_DIR)"
 	codesign --verify --deep --strict "$(APP_DIR)"
@@ -82,6 +84,9 @@ test-token-counter: build
 test-model-pricing: build
 	"$(MACOS_DIR)/$(APP_NAME)" --self-test-model-pricing
 
+test-wool-progress: build
+	"$(MACOS_DIR)/$(APP_NAME)" --self-test-wool-progress
+
 test-model-usage-trend: build
 	"$(MACOS_DIR)/$(APP_NAME)" --self-test-model-usage-trend
 
@@ -93,6 +98,9 @@ test-app-server-pipe: build
 
 test-task-runtime: build
 	"$(MACOS_DIR)/$(APP_NAME)" --self-test-task-runtime
+
+test-all-runtime-summary: build
+	"$(MACOS_DIR)/$(APP_NAME)" --self-test-all-runtime-summary
 
 test-leadership-model: build
 	"$(MACOS_DIR)/$(APP_NAME)" --self-test-leadership-model
@@ -111,6 +119,9 @@ test-claude-skill-paths: build
 
 test-codex-session-link: build
 	"$(MACOS_DIR)/$(APP_NAME)" --self-test-codex-session-link
+
+test-codex-reader: build
+	"$(MACOS_DIR)/$(APP_NAME)" --self-test-codex-reader
 
 test-performance-monitor: build
 	"$(MACOS_DIR)/$(APP_NAME)" --self-test-performance-monitor
@@ -216,9 +227,12 @@ clean:
 clean-dist:
 	rm -rf "$(DIST_DIR)"
 
-.PHONY: test-history-index test-warehouse
+.PHONY: test-history-index test-warehouse test-antigravity
 test-history-index:
 	./scripts/test-history-index.sh
 
 test-warehouse: build
 	"$(MACOS_DIR)/$(APP_NAME)" --self-test-warehouse
+
+test-antigravity: build
+	"$(MACOS_DIR)/$(APP_NAME)" --self-test-antigravity

@@ -23,6 +23,7 @@
     "type": "original-design-translation",
     "note": "Inspired by the mineral-blue, mineral-green, and restrained gold relationship of blue-green landscape painting; not an official artwork color measurement."
   },
+  "artworkMotif": "landscape",
   "capabilities": [
     "color-tokens"
   ]

@@ -123,6 +123,33 @@ enum RuntimeFastSourceSelfTest {
             let unconfirmedQuota = CodexUsageReader(codexExecutablePath: unconfirmed.path).loadQuota(context: context)
             expect(!unconfirmedQuota.quotaReadSucceeded && unconfirmedQuota.fiveHourQuota == nil, "quota must not be published as current when account confirmation failed")
 
+            let legacyFallback = root.appendingPathComponent("legacy-codex")
+            let legacyScript = #"""
+            #!/bin/sh
+            printf '%s\n' "$*" >> "$0.args"
+            case "$*" in
+                *--disable*plugins*) exit 2 ;;
+            esac
+            while IFS= read -r line; do
+                case "$line" in
+                    *rateLimits*) printf '%s\n' '{"id":3,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":19,"windowDurationMins":300,"resetsAt":1800000000},"secondary":null}}}' ;;
+                    *account*read*) printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt","planType":"pro"}}}' ;;
+                    *initialize*) printf '%s\n' '{"id":1,"result":{}}' ;;
+                esac
+            done
+            """#
+            try Data(legacyScript.utf8).write(to: legacyFallback)
+            try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: legacyFallback.path)
+            let legacyStart = ProcessInfo.processInfo.systemUptime
+            let legacyQuota = CodexUsageReader(codexExecutablePath: legacyFallback.path).loadQuota(context: context)
+            let legacyElapsed = ProcessInfo.processInfo.systemUptime - legacyStart
+            let legacyArgs = (try? String(contentsOfFile: legacyFallback.path + ".args", encoding: .utf8)) ?? ""
+            expect(legacyQuota.quotaReadSucceeded && legacyQuota.fiveHourQuota?.usedPercent == 19,
+                   "legacy codex rejecting --disable plugins should succeed via fallback")
+            expect(legacyArgs.contains("app-server --disable plugins") && legacyArgs.contains("\napp-server\n"),
+                   "Codex quick source should try --disable plugins first and fall back to plain app-server")
+            expect(legacyElapsed < 2, "legacy --disable plugins fallback should not wait for full timeout")
+
             let silent = root.appendingPathComponent("silent-codex")
             try Data("#!/bin/sh\nwhile IFS= read -r line; do :; done\n".utf8).write(to: silent)
             try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: silent.path)

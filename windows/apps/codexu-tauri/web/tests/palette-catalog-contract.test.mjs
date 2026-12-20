@@ -19,6 +19,12 @@ const paletteIds = [
   'codexu.forbidden-city-red',
   'codexu.orchid-dawn',
   'codexu.thousand-li-landscape',
+  'codexu.ink-wash',
+  'codexu.gilded-ginkgo',
+  'codexu.sakura-mist',
+  'codexu.arctic-aurora',
+  'codexu.celestial-indigo',
+  'codexu.sunset-coral',
 ];
 
 test('Windows palette catalog registers every macOS Palette Package v1', () => {

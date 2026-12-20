@@ -193,10 +193,7 @@ private struct StatusItemPreviewRow: View {
     }
 
     private var source: StatusItemSourceSnapshot {
-        if let summary = store.runtimeSnapshot(for: store.selectedRuntimeScope)?.summary {
-            return StatusItemSourceSnapshot(summary: summary)
-        }
-        return .unavailable(runtime: store.selectedRuntimeScope)
+        store.statusItemSource(language: settings.language)
     }
 
     private var presentation: StatusItemPresentation {

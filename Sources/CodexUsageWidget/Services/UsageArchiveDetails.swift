@@ -105,7 +105,11 @@ extension UsageIndexStore {
                 json_extract(payload,'$.inference._0.effort') effort,
                 json_extract(payload,'$.inference._0.durationSeconds') duration,
                 json_extract(payload,'$.inference._0.outputTokens') output,
-                json_extract(payload,'$.inference._0.reasoningOutputTokens') reasoning,occurred_at_ms completed
+                json_extract(payload,'$.inference._0.reasoningOutputTokens') reasoning,
+                coalesce(json_extract(payload,'$.inference._0.inputTokens'),0) input_tokens,
+                coalesce(json_extract(payload,'$.inference._0.cachedInputTokens'),0) cached_input_tokens,
+                occurred_at_ms completed,
+                r.source_id source_id
                 FROM ranked r WHERE sample_number>coalesce((SELECT inference_prefix FROM dependency_version d
                   WHERE d.child_source_id=r.source_id AND d.child_generation=r.generation AND d.valid_from<=\(cut)
                     AND (d.valid_to IS NULL OR d.valid_to>\(cut))),0))
@@ -116,36 +120,47 @@ extension UsageIndexStore {
         try execute("INSERT INTO index_meta(key,value) VALUES ('inference-recording-start',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[.text(String(startSeconds))])
         let started = Date(timeIntervalSince1970: startSeconds)
         let today = statistics.startOfDay(for: statistics.now)
+        let windowStart = statistics.calendar.date(byAdding: .day, value: -28, to: today)!
         let end = statistics.calendar.date(byAdding: .day, value: 1, to: today)!
-        func performance(_ period: ModelInferencePeriod) throws -> ModelInferencePerformance? {
-            let start = statistics.calendar.date(byAdding: .day, value: 1-period.dayCount, to: today)!
-            let coverageStart = max(start, statistics.startOfDay(for: started))
-            let coverage = min(max((statistics.calendar.dateComponents([.day], from: coverageStart, to: today).day ?? 0)+1,1),period.dayCount)
-            let window = samples + ", selected AS (SELECT * FROM samples WHERE duration>=0.1 AND output>0 AND completed>=? AND completed<?)"
-            let args = bindings + [.integer(try usageIndexMilliseconds(start)), .integer(try usageIndexMilliseconds(end))]
-            let summaries = try rows(window + " SELECT model,effort,count(*),sum(duration),sum(output),sum(reasoning) FROM selected GROUP BY model,effort ORDER BY count(*) DESC,model,effort LIMIT 1001", args, limit: 1000)
-            var groups: [ModelInferencePerformanceGroup] = []
-            for row in summaries {
-                guard let model = row[0].text, let effort = row[1].text, let count = row[2].integer,
-                      let duration = row[3].number, duration > 0 else { throw UsageIndexError.cacheInvalid }
-                func percentile(_ fraction: Double) throws -> Double {
-                    let position = Double(count-1)*fraction
-                    let low = Int64(position.rounded(.down)), high = Int64(position.rounded(.up))
-                    let values = try rows(window + " SELECT duration FROM selected WHERE model=? AND effort=? ORDER BY duration LIMIT ? OFFSET ?",
-                        args + [.text(model),.text(effort),.integer(high-low+1),.integer(low)], limit: 2)
-                    guard let first = values.first?.first?.number, let last = values.last?.first?.number else { throw UsageIndexError.cacheInvalid }
-                    return first+(last-first)*(position-Double(low))
-                }
-                let output = row[4].integer ?? 0
-                groups.append(try ModelInferencePerformanceGroup(id: modelInferencePerformanceID(model: model, effort: effort), model: model,
-                    effort: effort, callCount: Int(count), averageDailyCallCount: Double(count)/Double(coverage),
-                    averageDurationSeconds: duration/Double(count), p50DurationSeconds: percentile(0.5), p90DurationSeconds: percentile(0.9),
-                    effectiveOutputTokensPerSecond: Double(output)/duration, outputTokens: output, reasoningOutputTokens: row[5].integer ?? 0))
+        let windowArgs = bindings + [.integer(try usageIndexMilliseconds(windowStart)), .integer(try usageIndexMilliseconds(end))]
+        var sampleRows: [ModelInferenceSampleRow] = []
+        var offset: Int64 = 0
+        let pageSize = 1000
+        while sampleRows.count < 50_000 {
+            let page = try rows(
+                samples + " SELECT model,effort,duration,output,reasoning,input_tokens,cached_input_tokens,completed,source_id FROM samples WHERE duration>=0.1 AND output>0 AND completed>=? AND completed<? ORDER BY completed ASC LIMIT ? OFFSET ?",
+                windowArgs + [.integer(Int64(pageSize)), .integer(offset)],
+                limit: pageSize
+            )
+            for row in page {
+                guard let model = row[0].text, let effort = row[1].text,
+                      let duration = row[2].number, duration >= modelInferenceMinimumCallDurationSeconds,
+                      let output = row[3].integer, output > 0,
+                      let completedMs = row[7].number else { continue }
+                let reasoning = row[4].integer ?? 0
+                let input = max(row[5].integer ?? 0, 0)
+                let cached = min(max(row[6].integer ?? 0, 0), input)
+                let sourceID = row[8].text
+                sampleRows.append(ModelInferenceSampleRow(
+                    completedAt: Date(timeIntervalSince1970: completedMs / 1000.0),
+                    durationSeconds: duration,
+                    outputTokens: output,
+                    reasoningOutputTokens: reasoning,
+                    inputTokens: input,
+                    cachedInputTokens: cached,
+                    model: model,
+                    effort: effort,
+                    sourceID: sourceID
+                ))
             }
-            return groups.isEmpty ? nil : ModelInferencePerformance(period: period, coverageDayCount: coverage, groups: groups, totalCallCount: groups.reduce(0) { $0+$1.callCount })
+            if page.count < pageSize { break }
+            offset += Int64(page.count)
         }
-        let result = try ModelInferencePerformanceHistory(recordingStartedAt: started, today: performance(.today),
-            sevenDays: performance(.sevenDays), twentyEightDays: performance(.twentyEightDays))
-        return result.today == nil && result.sevenDays == nil && result.twentyEightDays == nil ? nil : result
+        return ModelInferencePerformanceBuilder.makeHistory(
+            rows: sampleRows,
+            recordingStartedAt: started,
+            dayStart: today,
+            calendar: statistics.calendar
+        )
     }
 }

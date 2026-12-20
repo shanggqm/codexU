@@ -23,6 +23,7 @@
     "type": "original-design-translation",
     "note": "Inspired by the architectural relationship of vermilion walls, glazed yellow roofs, and dark roof ridges; not an official heritage color measurement."
   },
+  "artworkMotif": "palace",
   "capabilities": [
     "color-tokens"
   ]

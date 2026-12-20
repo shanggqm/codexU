@@ -58,6 +58,8 @@ Required v1 fields are `schemaVersion`, `id`, `version`, `minimumAppVersion`, `l
 
 Production builds load `stable` packages. v1 accepts only three-part versions, HTTPS author URLs, MIT-licensed built-ins, and the capabilities `color-tokens`, `svg-patterns`, and `lod-assets`.
 
+Optional v1 field `artworkMotif` declares the gallery card hover-flow visual motif (`prism`, `porcelain`, `dunhuang`, `palace`, `monterey`, `landscape`, `ink`, `ginkgo`, `sakura`, `aurora`, `celestial`, `ocean`). Packages omitting `artworkMotif` or using an unrecognized value automatically fall back to `prism`.
+
 `deprecated` packages remain resolvable only for an existing saved selection and are not offered to new users. `experimental` packages are available only to explicit development self-tests.
 
 ## Configurable tokens

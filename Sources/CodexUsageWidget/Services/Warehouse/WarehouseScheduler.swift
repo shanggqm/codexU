@@ -28,7 +28,10 @@ final class WarehouseScheduler {
     private let detector = WarehouseChangeDetector()
 
     private var onUpdate: ((WarehouseViewPublication) -> Void)?
+    private var onBatchUpdate: ((WarehouseViewBatchPublication) -> Void)?
     private var onFailure: ((UsageIndexError) -> Void)?
+    private var visibleScopes: [RuntimeScope] = RuntimeScope.allCases
+    private var lastPerRuntimeLocals: [RuntimeScope: LocalUsage] = [:]
 
     private var lastStatFingerprint = WarehouseStatFingerprint()
     private var projectPathByKey: [String: String] = [:]
@@ -37,12 +40,33 @@ final class WarehouseScheduler {
     private var backfillQueue: [DiscoveredSourceMeta] = []
     private var pendingByKey: [String: DiscoveredSourceMeta] = [:]
 
+    private struct ViewCacheKey: Equatable {
+        let dayKey: String
+        let timeZoneID: String
+        let forceTodayPending: Bool
+        let baselineMs: Int64?
+        let pricingGeneration: UInt64
+    }
+
     private var isVisible = true
     private var pumpScheduled = false
     private var timer: DispatchSourceTimer?
+    private var idleHelperReclaimWork: DispatchWorkItem?
     private var lastMilestonePublishUptime: TimeInterval = 0
     private var hotPhasePendingForToday = true
     private var lastHotScanAt: Date?
+    private var pricingGeneration: UInt64 = 0
+    private var cachedViewKey: ViewCacheKey?
+    private var cachedRuntimePubs: [RuntimeScope: WarehouseViewPublication] = [:]
+    private var cachedLeadership: (snapshot: LeadershipDashboardSnapshot?, missingSources: Int)?
+    private var cachedInferenceHistory: ModelInferencePerformanceHistory?
+    private var hasCachedInference = false
+    private var cachedAggregateLocal: LocalUsage?
+    private var cachedAggregateScopes: [RuntimeScope] = []
+    private var dirtyRuntimes = Set<RuntimeScope>(RuntimeScope.allCases)
+    private var dirtyInference = true
+    private var dirtyLeadership = true
+    private var dirtyAggregate = true
     private let convergedLock = NSLock()
     private var _convergedState = false
     private var convergedState: Bool {
@@ -71,7 +95,47 @@ final class WarehouseScheduler {
         onFailure: ((UsageIndexError) -> Void)? = nil,
         onUpdate: @escaping (WarehouseViewPublication) -> Void
     ) {
+        subscribeInternal(
+            context: context,
+            visibleScopes: nil,
+            forceHotCheck: forceHotCheck,
+            onFailure: onFailure,
+            onBatchUpdate: nil,
+            onUpdate: onUpdate
+        )
+    }
+
+    func subscribeBatch(
+        context: RuntimeLoadContext,
+        visibleScopes: [RuntimeScope]? = nil,
+        forceHotCheck: Bool = false,
+        onFailure: ((UsageIndexError) -> Void)? = nil,
+        onBatchUpdate: @escaping (WarehouseViewBatchPublication) -> Void
+    ) {
+        subscribeInternal(
+            context: context,
+            visibleScopes: visibleScopes,
+            forceHotCheck: forceHotCheck,
+            onFailure: onFailure,
+            onBatchUpdate: onBatchUpdate,
+            onUpdate: nil
+        )
+    }
+
+    private func subscribeInternal(
+        context: RuntimeLoadContext,
+        visibleScopes: [RuntimeScope]? = nil,
+        forceHotCheck: Bool = false,
+        onFailure: ((UsageIndexError) -> Void)? = nil,
+        onBatchUpdate: ((WarehouseViewBatchPublication) -> Void)? = nil,
+        onUpdate: ((WarehouseViewPublication) -> Void)? = nil
+    ) {
         writer.async {
+            if let visibleScopes {
+                let normalized = visibleScopes.isEmpty ? RuntimeScope.allCases : visibleScopes
+                self.visibleScopes = normalized
+            }
+            self.onBatchUpdate = onBatchUpdate
             self.onUpdate = onUpdate
             self.onFailure = onFailure
             let nextKey = context.homeDirectory.standardizedFileURL.path + "\n"
@@ -142,14 +206,19 @@ final class WarehouseScheduler {
                 self.rescheduleTimer(epoch: activeEpoch)
                 if visible {
                     self.runDetectAndSchedule(mode: .diffIfStatChanged, epoch: activeEpoch)
+                } else {
+                    self.scheduleIdleHelperReclaimIfIdle(epoch: activeEpoch)
                 }
             case .appOpen, .manualRefresh:
                 self.runDetectAndSchedule(mode: .hotTodayOnly, epoch: activeEpoch, notifyIfIdle: true)
             case .dayRollover:
+                self.invalidateAllViewCaches()
                 self.hotPhasePendingForToday = true
                 self.publishViews(epoch: activeEpoch, forceTodayPending: true, baselineDate: self.lastHotScanAt)
                 self.runDetectAndSchedule(mode: .hotTodayOnly, epoch: activeEpoch, notifyIfIdle: true)
             case .timeZoneOrPricingChanged:
+                self.pricingGeneration &+= 1
+                self.invalidateAllViewCaches()
                 self.publishViews(
                     epoch: activeEpoch,
                     forceTodayPending: self.hotPhasePendingForToday,
@@ -166,12 +235,30 @@ final class WarehouseScheduler {
         }
     }
 
+    func setVisibleScopes(_ scopes: [RuntimeScope]) {
+        writer.async {
+            let normalized = scopes.isEmpty ? RuntimeScope.allCases : scopes
+            guard normalized != self.visibleScopes else { return }
+            self.visibleScopes = normalized
+            guard self.store != nil, let builder = self.builder, let context = self.context else { return }
+            self.publishAggregateOnly(
+                builder: builder,
+                context: context,
+                epoch: self.epoch,
+                forceTodayPending: self.hotPhasePendingForToday,
+                baselineDate: self.hotPhasePendingForToday ? self.lastHotScanAt : nil
+            )
+        }
+    }
+
     func stop(completion: (() -> Void)? = nil) {
         writer.async {
             self.epoch &+= 1
             self.contextKey = nil
             self.onUpdate = nil
+            self.onBatchUpdate = nil
             self.onFailure = nil
+            self.lastPerRuntimeLocals.removeAll()
             self.teardownLocked()
             completion?()
         }
@@ -194,8 +281,9 @@ final class WarehouseScheduler {
     static func runBoundedSync(
         context: RuntimeLoadContext,
         deadlineSeconds: Double = 8,
-        mode: WarehouseDetectionMode = .dailyReconcile
-    ) throws -> (codex: LocalUsage?, claude: LocalUsage?, leadership: LeadershipDashboardSnapshot?, dbBytes: Int64) {
+        mode: WarehouseDetectionMode = .dailyReconcile,
+        aggregateScopes: [RuntimeScope] = RuntimeScope.allCases
+    ) throws -> (codex: LocalUsage?, claude: LocalUsage?, antigravity: LocalUsage?, aggregate: LocalUsage?, leadership: LeadershipDashboardSnapshot?, dbBytes: Int64) {
         let dir = WarehouseStore.warehouseDirectory(context: context)
         let store = try WarehouseStore(directory: dir)
         let detector = WarehouseChangeDetector()
@@ -278,8 +366,20 @@ final class WarehouseScheduler {
         let todayDone = (try store.meta("last_hot_scan_day")) == context.statistics.dayKey(for: context.now)
         let codex = try builder.buildLocalUsage(scope: .codex, context: context, projectPathByKey: detection.projectPathByKey, isTodayPending: !todayDone).local
         let claude = try builder.buildLocalUsage(scope: .claudeCode, context: context, projectPathByKey: detection.projectPathByKey, isTodayPending: !todayDone).local
+        let antigravity = try builder.buildLocalUsage(scope: .antigravity, context: context, projectPathByKey: detection.projectPathByKey, isTodayPending: !todayDone).local
+        var perRuntime: [RuntimeScope: LocalUsage] = [:]
+        if let codex { perRuntime[.codex] = codex }
+        if let claude { perRuntime[.claudeCode] = claude }
+        if let antigravity { perRuntime[.antigravity] = antigravity }
+        let aggregate = try builder.buildAggregateLocalUsage(
+            scopes: aggregateScopes,
+            perRuntimeLocals: perRuntime,
+            context: context,
+            projectPathByKey: detection.projectPathByKey,
+            isTodayPending: !todayDone
+        )
         let lead = try builder.buildLeadership(context: context, isTodayPending: !todayDone).snapshot
-        return (codex, claude, lead, store.databaseByteSize())
+        return (codex, claude, antigravity, aggregate, lead, store.databaseByteSize())
     }
 
     // MARK: - Internal Lifecycle & Pump
@@ -360,6 +460,7 @@ final class WarehouseScheduler {
 
             if !detection.disappearedPKs.isEmpty {
                 try worker.markDisappeared(detection.disappearedPKs)
+                invalidateAllViewCaches()
             }
 
             for meta in detection.hotSources {
@@ -378,8 +479,12 @@ final class WarehouseScheduler {
             }
 
             if mode == .hotTodayOnly && hotQueue.isEmpty {
-                // Today had 0 changes -> immediately clear today-pending flag & publish real today (even if genuinely 0!)
-                markHotTodayComplete(context: context, epoch: epoch)
+                // Today had 0 changes -> only write last_hot_scan_day when still pending; otherwise avoid redundant DB writes.
+                if hotPhasePendingForToday {
+                    markHotTodayComplete(context: context, epoch: epoch)
+                } else if notifyIfIdle {
+                    publishViews(epoch: epoch, forceTodayPending: false)
+                }
                 // Now kick off regular diff/reconcile for any historical delta
                 let todayKey = context.statistics.dayKey(for: context.now)
                 let lastReconcile = try store.meta("last_reconcile_day")
@@ -393,6 +498,7 @@ final class WarehouseScheduler {
                 if (try store.meta("last_reconcile_day")) != todayKey {
                     try store.runDailyCompaction(nowMs: Int64(context.now.timeIntervalSince1970 * 1000))
                     try store.setMeta("last_reconcile_day", value: todayKey)
+                    invalidateAllViewCaches()
                 }
             }
 
@@ -409,6 +515,7 @@ final class WarehouseScheduler {
                         baselineDate: hotPhasePendingForToday ? lastHotScanAt : nil
                     )
                 }
+                scheduleIdleHelperReclaimIfIdle(epoch: epoch)
             }
         } catch let err as UsageIndexError {
             reportError(err, epoch: epoch)
@@ -439,6 +546,8 @@ final class WarehouseScheduler {
 
     private func schedulePump(epoch: UInt64) {
         guard self.epoch == epoch, !pumpScheduled else { return }
+        idleHelperReclaimWork?.cancel()
+        idleHelperReclaimWork = nil
         pumpScheduled = true
         let delay: TimeInterval = hotQueue.isEmpty ? (isVisible ? 0.01 : 0.25) : 0.0
         writer.asyncAfter(deadline: .now() + delay) { [weak self] in
@@ -470,6 +579,26 @@ final class WarehouseScheduler {
         do {
             let stepNow = Date()
             let res = try worker.processOneBatch(meta: nextMeta, codexStateDB: codexDB, now: stepNow)
+            if res.dataChanged || res.completedSource {
+                if let affectedScope = RuntimeScope.storedIdentifier(nextMeta.runtime) {
+                    dirtyRuntimes.insert(affectedScope)
+                } else {
+                    dirtyRuntimes = Set(RuntimeScope.allCases)
+                }
+                dirtyAggregate = true
+                // A source transitioning to missing/corrupt alters leadership missingSources count even without interval rows.
+                if !res.dataChanged && res.readBytes == 0 {
+                    dirtyLeadership = true
+                }
+            }
+            if res.inferenceChanged {
+                dirtyInference = true
+                dirtyRuntimes.insert(.codex)
+                dirtyAggregate = true
+            }
+            if res.leadershipChanged {
+                dirtyLeadership = true
+            }
             if !res.invalidatedSourcePKs.isEmpty {
                 enqueueInvalidatedSources(res.invalidatedSourcePKs, intoHot: wasHot, codexStateDB: codexDB)
             }
@@ -529,6 +658,8 @@ final class WarehouseScheduler {
 
             if !hotQueue.isEmpty || (!backfillQueue.isEmpty && isVisible) {
                 schedulePump(epoch: epoch)
+            } else {
+                scheduleIdleHelperReclaimIfIdle(epoch: epoch)
             }
         } catch let err as UsageIndexError {
             pendingByKey.removeValue(forKey: key)
@@ -563,33 +694,175 @@ final class WarehouseScheduler {
                 cacheDirectory: context.cacheDirectory,
                 statistics: StatisticsContext(preference: context.statistics.preference, now: publishNow)
             )
-            let leadResult = try builder.buildLeadership(
-                context: liveContext, isTodayPending: forceTodayPending, baselineDate: baselineDate
+            let baselineMs = baselineDate.map { Int64($0.timeIntervalSince1970 * 1000) }
+            let viewKey = ViewCacheKey(
+                dayKey: liveContext.statistics.dayKey(for: publishNow),
+                timeZoneID: liveContext.statistics.resolvedIdentifier,
+                forceTodayPending: forceTodayPending,
+                baselineMs: baselineMs,
+                pricingGeneration: pricingGeneration
             )
+            if cachedViewKey != viewKey {
+                invalidateAllViewCaches()
+                cachedViewKey = viewKey
+            }
+
+            let leadResult: (snapshot: LeadershipDashboardSnapshot?, missingSources: Int)
+            if dirtyLeadership || cachedLeadership == nil {
+                leadResult = try builder.buildLeadership(
+                    context: liveContext, isTodayPending: forceTodayPending, baselineDate: baselineDate
+                )
+                cachedLeadership = leadResult
+                dirtyLeadership = false
+            } else {
+                leadResult = cachedLeadership!
+            }
+
             let converged = hotQueue.isEmpty && backfillQueue.isEmpty && convergedState
+            var perRuntimePubs: [WarehouseViewPublication] = []
+            perRuntimePubs.reserveCapacity(RuntimeScope.allCases.count)
+            var perRuntimeLocals: [RuntimeScope: LocalUsage] = [:]
+
             for scope in RuntimeScope.allCases {
-                let built = try builder.buildLocalUsage(
-                    scope: scope, context: liveContext,
+                let needsRebuild = dirtyRuntimes.contains(scope)
+                    || cachedRuntimePubs[scope] == nil
+                    || (scope == .codex && dirtyInference)
+                let pub: WarehouseViewPublication
+                if needsRebuild {
+                    let precomputedInf: (valid: Bool, value: ModelInferencePerformanceHistory?)?
+                    if scope == .codex && !dirtyInference && hasCachedInference {
+                        precomputedInf = (true, cachedInferenceHistory)
+                    } else {
+                        precomputedInf = nil
+                    }
+                    let built = try builder.buildLocalUsage(
+                        scope: scope, context: liveContext,
+                        projectPathByKey: projectPathByKey,
+                        isTodayPending: forceTodayPending,
+                        baselineDate: baselineDate,
+                        precomputedInference: precomputedInf
+                    )
+                    if scope == .codex && precomputedInf == nil {
+                        cachedInferenceHistory = built.local?.inferencePerformance
+                        hasCachedInference = true
+                        dirtyInference = false
+                    }
+                    pub = WarehouseViewPublication(
+                        scope: scope,
+                        local: built.local,
+                        leadership: scope == .codex ? leadResult.snapshot : nil,
+                        coverage: built.coverage,
+                        leadershipMissingSources: leadResult.missingSources,
+                        observedAt: built.local?.lastUpdatedAt ?? liveContext.now,
+                        isTodayPending: forceTodayPending,
+                        isFullyConverged: converged
+                    )
+                    cachedRuntimePubs[scope] = pub
+                    dirtyRuntimes.remove(scope)
+                } else {
+                    let cached = cachedRuntimePubs[scope]!
+                    pub = WarehouseViewPublication(
+                        scope: scope,
+                        local: cached.local,
+                        leadership: scope == .codex ? leadResult.snapshot : nil,
+                        coverage: cached.coverage,
+                        leadershipMissingSources: leadResult.missingSources,
+                        observedAt: cached.observedAt,
+                        isTodayPending: forceTodayPending,
+                        isFullyConverged: converged
+                    )
+                    cachedRuntimePubs[scope] = pub
+                }
+                if let local = pub.local {
+                    perRuntimeLocals[scope] = local
+                }
+                perRuntimePubs.append(pub)
+            }
+
+            self.lastPerRuntimeLocals = perRuntimeLocals
+            let activeScopes = self.visibleScopes
+            let aggregateLocal: LocalUsage?
+            if dirtyAggregate || cachedAggregateScopes != activeScopes || (cachedAggregateLocal == nil && !perRuntimeLocals.isEmpty) {
+                aggregateLocal = try builder.buildAggregateLocalUsage(
+                    scopes: activeScopes,
+                    perRuntimeLocals: perRuntimeLocals,
+                    context: liveContext,
                     projectPathByKey: projectPathByKey,
                     isTodayPending: forceTodayPending,
                     baselineDate: baselineDate
                 )
-                let pub = WarehouseViewPublication(
-                    scope: scope,
-                    local: built.local,
-                    leadership: scope == .codex ? leadResult.snapshot : nil,
-                    coverage: built.coverage,
+                cachedAggregateLocal = aggregateLocal
+                cachedAggregateScopes = activeScopes
+                dirtyAggregate = false
+            } else {
+                aggregateLocal = cachedAggregateLocal
+            }
+
+            if let onBatchUpdate {
+                let batch = WarehouseViewBatchPublication(
+                    perRuntime: perRuntimePubs,
+                    aggregateLocal: aggregateLocal,
+                    aggregateScopes: activeScopes,
+                    leadership: leadResult.snapshot,
                     leadershipMissingSources: leadResult.missingSources,
-                    observedAt: built.local?.lastUpdatedAt ?? liveContext.now,
+                    observedAt: perRuntimePubs.map(\.observedAt).max() ?? liveContext.now,
                     isTodayPending: forceTodayPending,
-                    isFullyConverged: converged
+                    isFullyConverged: converged,
+                    isAggregateOnly: false
                 )
-                onUpdate?(pub)
+                onBatchUpdate(batch)
+            } else if let onUpdate {
+                for pub in perRuntimePubs {
+                    onUpdate(pub)
+                }
             }
         } catch let err as UsageIndexError {
             reportError(err, epoch: epoch)
         } catch {
             reportError(.databaseFailure, epoch: epoch)
+        }
+    }
+
+    private func publishAggregateOnly(
+        builder: WarehouseViewBuilder,
+        context: RuntimeLoadContext,
+        epoch: UInt64,
+        forceTodayPending: Bool,
+        baselineDate: Date? = nil
+    ) {
+        guard self.epoch == epoch, let onBatchUpdate else { return }
+        do {
+            let publishNow = Date()
+            let liveContext = RuntimeLoadContext(
+                now: publishNow,
+                homeDirectory: context.homeDirectory,
+                cacheDirectory: context.cacheDirectory,
+                statistics: StatisticsContext(preference: context.statistics.preference, now: publishNow)
+            )
+            let activeScopes = self.visibleScopes
+            let aggregateLocal = try builder.buildAggregateLocalUsage(
+                scopes: activeScopes,
+                perRuntimeLocals: self.lastPerRuntimeLocals,
+                context: liveContext,
+                projectPathByKey: projectPathByKey,
+                isTodayPending: forceTodayPending,
+                baselineDate: baselineDate
+            )
+            let converged = hotQueue.isEmpty && backfillQueue.isEmpty && convergedState
+            let batch = WarehouseViewBatchPublication(
+                perRuntime: [],
+                aggregateLocal: aggregateLocal,
+                aggregateScopes: activeScopes,
+                leadership: nil,
+                leadershipMissingSources: 0,
+                observedAt: aggregateLocal?.lastUpdatedAt ?? liveContext.now,
+                isTodayPending: forceTodayPending,
+                isFullyConverged: converged,
+                isAggregateOnly: true
+            )
+            onBatchUpdate(batch)
+        } catch {
+            // Best-effort lightweight recompute; main thread already holds memory-aggregated fallback.
         }
     }
 
@@ -614,8 +887,41 @@ final class WarehouseScheduler {
         onFailure?(error)
     }
 
+    private func invalidateAllViewCaches() {
+        cachedViewKey = nil
+        cachedRuntimePubs.removeAll(keepingCapacity: false)
+        cachedLeadership = nil
+        cachedInferenceHistory = nil
+        hasCachedInference = false
+        cachedAggregateLocal = nil
+        cachedAggregateScopes = []
+        dirtyRuntimes = Set(RuntimeScope.allCases)
+        dirtyInference = true
+        dirtyLeadership = true
+        dirtyAggregate = true
+    }
+
+    private func scheduleIdleHelperReclaimIfIdle(epoch: UInt64) {
+        idleHelperReclaimWork?.cancel()
+        idleHelperReclaimWork = nil
+        guard self.epoch == epoch, hotQueue.isEmpty, backfillQueue.isEmpty else { return }
+        let delay: TimeInterval = isVisible ? 120.0 : 30.0
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.epoch == epoch else { return }
+            self.idleHelperReclaimWork = nil
+            guard self.hotQueue.isEmpty, self.backfillQueue.isEmpty else { return }
+            self.worker?.stopHelpers()
+            if !self.isVisible {
+                self.locatorByKey.removeAll(keepingCapacity: false)
+            }
+        }
+        idleHelperReclaimWork = work
+        writer.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
     private func teardownLocked() {
         timer?.cancel(); timer = nil
+        idleHelperReclaimWork?.cancel(); idleHelperReclaimWork = nil
         pumpScheduled = false
         hotQueue.removeAll()
         backfillQueue.removeAll()
@@ -623,6 +929,7 @@ final class WarehouseScheduler {
         locatorByKey.removeAll()
         lastHotScanAt = nil
         convergedState = false
+        invalidateAllViewCaches()
         worker?.stopHelpers()
         worker = nil
         builder = nil

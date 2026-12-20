@@ -18,12 +18,25 @@ final class MultiRuntimeUsageReader {
     ) -> MultiRuntimeUsageSnapshot {
         let span = PerformanceMonitor.shared.begin(.runtimeLoad)
         let context = RuntimeLoadContext.live(statisticsPreference: statisticsPreference)
-        let synced = try? WarehouseScheduler.runBoundedSync(context: context, deadlineSeconds: 12)
+        let activeScopes = registry.providers.map(\.scope)
+        let synced = try? WarehouseScheduler.runBoundedSync(
+            context: context,
+            deadlineSeconds: 12,
+            aggregateScopes: activeScopes
+        )
         let runtimeSnapshots = registry.providers.map { provider -> RuntimeUsageSnapshot in
             if let synced {
                 let quota = provider.loadQuotaSnapshot(context: context)
                 let tasks = provider.loadTaskBoard(context: context)
-                let warehouseLocal: LocalUsage? = (provider.scope == .codex) ? synced.codex : synced.claude
+                let warehouseLocal: LocalUsage?
+                switch provider.scope {
+                case .codex:
+                    warehouseLocal = synced.codex
+                case .claudeCode:
+                    warehouseLocal = synced.claude
+                case .antigravity:
+                    warehouseLocal = synced.antigravity
+                }
                 if let warehouseLocal {
                     let merged = quota.snapshot
                         .replacingLocal(warehouseLocal, observedAt: warehouseLocal.lastUpdatedAt ?? context.now)
@@ -36,11 +49,28 @@ final class MultiRuntimeUsageReader {
                         usageSourceLabel: "Local warehouse"
                     )
                 }
+                if provider.scope == .antigravity {
+                    // Avoid invoking `agy usage --json` a second time when local records are absent.
+                    let merged = quota.snapshot.replacingTaskBoard(tasks)
+                    return RuntimeUsageSnapshot(
+                        scope: provider.scope,
+                        snapshot: merged,
+                        status: merged.quotaReadSucceeded ? quota.status : .unavailable,
+                        quotaSourceLabel: quota.quotaSourceLabel,
+                        usageSourceLabel: ""
+                    )
+                }
             }
             return provider.loadSnapshot(context: context)
         }
         let refreshedAt = Date()
-        let aggregate = aggregator.aggregate(runtimeSnapshots, at: refreshedAt)
+        let aggregate = aggregator.aggregate(
+            runtimeSnapshots,
+            scopes: activeScopes,
+            at: refreshedAt,
+            statistics: context.statistics,
+            precomputedWarehouseLocal: synced?.aggregate
+        )
         let leadership = synced?.leadership ?? LeadershipDataReader().load(context: context)
         let snapshot = MultiRuntimeUsageSnapshot(
             refreshedAt: refreshedAt,

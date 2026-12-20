@@ -52,7 +52,8 @@ struct RuntimeProviderRegistry {
     init(providers: [any RuntimeUsageProvider]? = nil) {
         let baseProviders = providers ?? [
             CodexRuntimeProvider(),
-            ClaudeCodeRuntimeProvider()
+            ClaudeCodeRuntimeProvider(),
+            AntigravityRuntimeProvider()
         ]
         let filters = ProcessInfo.processInfo.environment["CODEXU_RUNTIME_FILTER"]?
             .split(separator: ",")

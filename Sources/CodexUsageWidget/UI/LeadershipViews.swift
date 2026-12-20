@@ -72,7 +72,7 @@ struct LeadershipCommandRadiusButton: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 8) {
+            VStack(spacing: overviewColumnVerticalSpacing) {
                 ZStack {
                     LeadershipCommandRadiusGraphic(
                         level: displayTitle?.level ?? 0,
@@ -98,9 +98,9 @@ struct LeadershipCommandRadiusButton: View {
                         Spacer()
                     }
                 }
-                .frame(width: 145, height: 145)
+                .frame(width: overviewVisualCanvasHeight, height: overviewVisualCanvasHeight)
 
-                VStack(spacing: 4) {
+                VStack(spacing: overviewFactRowSpacing) {
                     HStack(spacing: 4) {
                         OverviewFactTile(
                             systemName: "sparkles",
@@ -126,9 +126,9 @@ struct LeadershipCommandRadiusButton: View {
                         )
                     }
                 }
-                .frame(width: 154)
+                .frame(width: 154, height: overviewBottomBandHeight, alignment: .top)
             }
-            .frame(width: 154, alignment: .top)
+            .frame(width: 154, height: overviewContentHeight, alignment: .top)
             .contentShape(Rectangle())
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(accessibilitySummary)
@@ -181,25 +181,29 @@ struct OverviewFactTile: View {
     let label: String
 
     var body: some View {
-        VStack(spacing: 1) {
+        VStack(spacing: 2.5) {
             HStack(spacing: 4) {
                 Image(systemName: systemName)
-                    .font(.system(size: 8, weight: .bold))
+                    .font(.system(size: 8.5, weight: .bold))
                     .foregroundStyle(visualTokens.accent.primary.color)
                 Text(value)
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.68)
             }
             Text(label)
-                .font(.system(size: 8, weight: .medium))
+                .font(.system(size: 8.5, weight: .medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
         .padding(.horizontal, 6)
-        .padding(.vertical, 4)
-        .frame(maxWidth: .infinity)
+        .frame(
+            maxWidth: .infinity,
+            minHeight: overviewFactTileHeight,
+            maxHeight: overviewFactTileHeight,
+            alignment: .center
+        )
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(FixedVisualPalette.controlFill(colorScheme))
@@ -240,8 +244,8 @@ private struct LeadershipCommandRadiusGraphic: View {
     let animates: Bool
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !animates)) { timeline in
-            Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: true) { context, size in
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !animates)) { timeline in
+            Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, size in
                 draw(
                     context: &context,
                     size: size,
@@ -517,7 +521,11 @@ private struct LeadershipBadgeImage: View {
 }
 
 private enum LeadershipBadgeAssets {
-    private static let cache = NSCache<NSNumber, NSImage>()
+    private static let cache: NSCache<NSNumber, NSImage> = {
+        let cache = NSCache<NSNumber, NSImage>()
+        cache.countLimit = 8
+        return cache
+    }()
 
     static func image(for level: Int) -> NSImage? {
         guard level > 0 else { return nil }
@@ -528,7 +536,7 @@ private enum LeadershipBadgeAssets {
             forResource: "leadership-badge-l\(assetLevel)",
             withExtension: "png",
             subdirectory: "LeadershipBadges"
-        ), let image = NSImage(contentsOf: url) else { return nil }
+        ), let image = codexULoadDownsampledImage(from: url, maxPixelSize: 192) else { return nil }
         cache.setObject(image, forKey: key)
         return image
     }

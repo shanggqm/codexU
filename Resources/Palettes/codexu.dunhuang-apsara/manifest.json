@@ -23,6 +23,7 @@
     "type": "original-design-translation",
     "note": "Inspired by the mineral teal, earth red, and sand-gold relationship of Dunhuang mural painting; not an official mural pigment measurement."
   },
+  "artworkMotif": "dunhuang",
   "capabilities": [
     "color-tokens"
   ]

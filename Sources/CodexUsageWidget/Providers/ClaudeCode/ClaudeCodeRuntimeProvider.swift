@@ -97,7 +97,7 @@ struct ClaudeCodeRuntimeProvider: RuntimeUsageProvider {
 
 private final class ClaudeCodeTranscriptReader {
     private let fileManager = FileManager.default
-    private let cacheVersion = 2
+    private let cacheVersion = 3
     private let maximumCacheBytes: Int64 = 128 * 1_024 * 1_024
 
     func loadLocalUsage(context: RuntimeLoadContext, messages: inout [String]) -> LocalUsage? {
@@ -221,8 +221,8 @@ private final class ClaudeCodeTranscriptReader {
             parseToolCalls(from: message?["content"], at: timestamp, summary: &summary)
 
             guard let usage = message?["usage"] as? [String: Any],
-                  let tokens = parseUsage(usage),
-                  !tokens.isZero else {
+                  let parsedUsage = try? parseClaudeUsageAndTier(usage, message: message),
+                  !parsedUsage.tokens.isZero else {
                 return
             }
 
@@ -239,10 +239,11 @@ private final class ClaudeCodeTranscriptReader {
             summary.deltas.append(ClaudeUsageDelta(
                 messageId: messageId,
                 date: timestamp,
-                tokens: tokens,
+                tokens: parsedUsage.tokens,
                 model: model,
                 projectPath: projectPath,
-                sessionId: sessionId
+                sessionId: sessionId,
+                serviceTier: parsedUsage.serviceTier
             ))
         }
 
@@ -292,21 +293,7 @@ private final class ClaudeCodeTranscriptReader {
     }
 
     private func parseUsage(_ usage: [String: Any]) -> TokenBreakdown? {
-        let input = claudeInt64Value(usage["input_tokens"]) ?? 0
-        let cacheCreation = claudeInt64Value(usage["cache_creation_input_tokens"]) ?? 0
-        let cacheRead = claudeInt64Value(usage["cache_read_input_tokens"]) ?? 0
-        let output = claudeInt64Value(usage["output_tokens"]) ?? 0
-        let reasoning = claudeInt64Value(usage["reasoning_output_tokens"]) ?? 0
-        let total = claudeInt64Value(usage["total_tokens"])
-            ?? (input + cacheCreation + cacheRead + output + reasoning)
-
-        return TokenBreakdown(
-            inputTokens: input + cacheCreation + cacheRead,
-            cachedInputTokens: cacheCreation + cacheRead,
-            outputTokens: output,
-            reasoningOutputTokens: reasoning,
-            totalTokens: total
-        )
+        try? parseClaudeUsageAndTier(usage, message: nil).tokens
     }
 
     private func makeLocalUsage(
@@ -350,25 +337,27 @@ private final class ClaudeCodeTranscriptReader {
         var projects: [String: ClaudeProjectAccumulator] = [:]
 
         for delta in uniqueDeltas {
-            let cost = claudeEstimatedCostUSD(tokens: delta.tokens, model: delta.model)
-            lifetime.add(tokens: delta.tokens, costUSD: cost, usesReferencePricing: claudeModelPrice(for: delta.model).usesReferencePricing)
+            let price = claudeModelPrice(for: delta.model)
+            let cost = claudeEstimatedCostUSD(tokens: delta.tokens, model: delta.model, serviceTier: delta.serviceTier)
+            let usesRef = price.isReference(serviceTier: delta.serviceTier)
+            lifetime.add(tokens: delta.tokens, costUSD: cost, usesReferencePricing: usesRef)
             if delta.date >= monthStart {
-                month.add(tokens: delta.tokens, costUSD: cost, usesReferencePricing: claudeModelPrice(for: delta.model).usesReferencePricing)
+                month.add(tokens: delta.tokens, costUSD: cost, usesReferencePricing: usesRef)
             }
             if delta.date >= sevenDayStart {
-                sevenDay.add(tokens: delta.tokens, costUSD: cost, usesReferencePricing: claudeModelPrice(for: delta.model).usesReferencePricing)
+                sevenDay.add(tokens: delta.tokens, costUSD: cost, usesReferencePricing: usesRef)
             }
             if delta.date >= previousSevenDayStart && delta.date < sevenDayStart {
-                previousSevenDay.add(tokens: delta.tokens, costUSD: cost, usesReferencePricing: claudeModelPrice(for: delta.model).usesReferencePricing)
+                previousSevenDay.add(tokens: delta.tokens, costUSD: cost, usesReferencePricing: usesRef)
             }
             if delta.date >= dayStart {
-                today.add(tokens: delta.tokens, costUSD: cost, usesReferencePricing: claudeModelPrice(for: delta.model).usesReferencePricing)
+                today.add(tokens: delta.tokens, costUSD: cost, usesReferencePricing: usesRef)
             }
 
             let bucketDate = calendar.startOfDay(for: delta.date)
             let key = statistics.dayKey(for: bucketDate)
             var dayUsage = dailyUsage[key]?.usage ?? .zero
-            dayUsage.add(tokens: delta.tokens, costUSD: cost, usesReferencePricing: claudeModelPrice(for: delta.model).usesReferencePricing)
+            dayUsage.add(tokens: delta.tokens, costUSD: cost, usesReferencePricing: usesRef)
             dailyUsage[key] = (bucketDate, dayUsage)
 
             let projectPath = delta.projectPath.isEmpty ? "Claude Code" : delta.projectPath
@@ -406,7 +395,7 @@ private final class ClaudeCodeTranscriptReader {
         let toolUsages = makeToolUsages(from: summaries, lifetime: lifetime)
         let skillUsages = makeSkillUsages(from: summaries, context: context)
 
-        let unknownModelCount = uniqueDeltas.filter { claudeModelPrice(for: $0.model).usesReferencePricing }.count
+        let unknownModelCount = uniqueDeltas.filter { claudeModelPrice(for: $0.model).isReference(serviceTier: $0.serviceTier) }.count
         if unknownModelCount > 0 {
             messages.append("部分 Claude Code 用量按参考费率折算，估算不代表实际账单")
         }
@@ -1016,6 +1005,25 @@ struct ClaudeUsageDelta: Codable {
     let model: String?
     let projectPath: String
     let sessionId: String
+    let serviceTier: String?
+
+    init(
+        messageId: String?,
+        date: Date,
+        tokens: TokenBreakdown,
+        model: String?,
+        projectPath: String,
+        sessionId: String,
+        serviceTier: String? = nil
+    ) {
+        self.messageId = messageId
+        self.date = date
+        self.tokens = tokens
+        self.model = model
+        self.projectPath = projectPath
+        self.sessionId = sessionId
+        self.serviceTier = serviceTier
+    }
 }
 
 struct ClaudeSkillLoad: Codable {
@@ -1189,9 +1197,78 @@ private func claudeModelPrice(for model: String?) -> ModelTokenPrice {
     ModelPricingCatalog.shared.price(for: model)
 }
 
-private func claudeEstimatedCostUSD(tokens: TokenBreakdown, model: String?) -> Double {
-    claudeModelPrice(for: model).estimate(input: tokens.inputTokens, cached: tokens.cachedInputTokens,
-        write: tokens.cacheWriteInputTokens, output: tokens.outputTokens, serviceTier: nil)
+private func claudeEstimatedCostUSD(
+    tokens: TokenBreakdown,
+    model: String?,
+    serviceTier: String? = nil
+) -> Double {
+    claudeModelPrice(for: model).estimate(
+        input: tokens.inputTokens,
+        cached: tokens.cachedInputTokens,
+        write: tokens.cacheWriteInputTokens,
+        write1h: tokens.cacheWrite1hInputTokens,
+        output: tokens.outputTokens,
+        serviceTier: serviceTier
+    )
+}
+
+private func parseClaudeUsageAndTier(
+    _ usage: [String: Any],
+    message: [String: Any]?
+) throws -> (tokens: TokenBreakdown, serviceTier: String?) {
+    func sum(_ values: [Int64]) throws -> Int64 {
+        var result: Int64 = 0
+        for value in values {
+            let next = result.addingReportingOverflow(value)
+            guard !next.overflow else { throw UsageIndexError.resourceLimited }
+            result = next.partialValue
+        }
+        return result
+    }
+
+    let input = max(0, claudeInt64Value(usage["input_tokens"]) ?? 0)
+    let rawCreation = max(0, claudeInt64Value(usage["cache_creation_input_tokens"]) ?? 0)
+    let cacheCreationObject = claudeDictionaryValue(usage["cache_creation"])
+    let ephemeral5m = max(0, claudeInt64Value(cacheCreationObject?["ephemeral_5m_input_tokens"]) ?? 0)
+    let ephemeral1h = max(0, claudeInt64Value(cacheCreationObject?["ephemeral_1h_input_tokens"]) ?? 0)
+    let creation = max(rawCreation, try sum([ephemeral5m, ephemeral1h]))
+    let creation1h = min(creation, ephemeral1h)
+    let cached = max(0, claudeInt64Value(usage["cache_read_input_tokens"]) ?? 0)
+    let output = max(0, claudeInt64Value(usage["output_tokens"]) ?? 0)
+    let reasoning = max(0, claudeInt64Value(usage["reasoning_output_tokens"]) ?? 0)
+    let totalInput = try sum([input, creation, cached])
+    let total = try claudeInt64Value(usage["total_tokens"]).map { max(0, $0) }
+        ?? sum([totalInput, output, reasoning])
+
+    let tokens = TokenBreakdown(
+        inputTokens: totalInput,
+        cachedInputTokens: cached,
+        cacheWriteInputTokens: creation,
+        cacheWrite1hInputTokens: creation1h,
+        outputTokens: output,
+        reasoningOutputTokens: reasoning,
+        totalTokens: total
+    )
+
+    let rawSpeed = (claudeStringValue(usage["speed"]) ?? claudeStringValue(message?["speed"]))?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .lowercased()
+    let rawTier = (claudeStringValue(usage["service_tier"]) ?? claudeStringValue(message?["service_tier"]))?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .lowercased()
+    let resolvedTier: String?
+    if let rawSpeed, !rawSpeed.isEmpty, rawSpeed != "standard", rawSpeed != "default" {
+        resolvedTier = rawSpeed
+    } else if let rawTier, !rawTier.isEmpty {
+        resolvedTier = rawTier
+    } else {
+        resolvedTier = nil
+    }
+    if let resolvedTier, resolvedTier.utf8.count > 64 {
+        throw UsageIndexError.resourceLimited
+    }
+
+    return (tokens, resolvedTier)
 }
 
 private func claudeDayKey(_ date: Date, calendar: Calendar = .current) -> String {
@@ -1368,28 +1445,14 @@ enum ClaudeIncrementalAdapter {
                 }
             }
             guard let usage = message?["usage"] as? [String: Any] else { return }
-            let input = claudeInt64Value(usage["input_tokens"]) ?? 0
-            let creation = claudeInt64Value(usage["cache_creation_input_tokens"]) ?? 0
-            let cached = claudeInt64Value(usage["cache_read_input_tokens"]) ?? 0
-            let output = claudeInt64Value(usage["output_tokens"]) ?? 0
-            let reasoning = claudeInt64Value(usage["reasoning_output_tokens"]) ?? 0
-            func sum(_ values: [Int64]) throws -> Int64 {
-                var result: Int64 = 0
-                for value in values {
-                    let next = result.addingReportingOverflow(value)
-                    guard !next.overflow else { throw UsageIndexError.resourceLimited }; result = next.partialValue
-                }
-                return result
-            }
-            let total = try claudeInt64Value(usage["total_tokens"]) ?? sum([input, creation, cached, output, reasoning])
-            let tokens = try TokenBreakdown(inputTokens: sum([input, creation, cached]), cachedInputTokens: sum([creation, cached]),
-                outputTokens: output, reasoningOutputTokens: reasoning, totalTokens: total)
-            if tokens.isZero { return }
+            let parsedUsage = try parseClaudeUsageAndTier(usage, message: message)
+            if parsedUsage.tokens.isZero { return }
             let id = claudeStringValue(message?["id"]) ?? claudeStringValue(object["uuid"]) ?? claudeStringValue(object["id"])
             guard (id?.utf8.count ?? 0) <= 1024, (next.project?.utf8.count ?? 0) <= 16384,
                   (next.model?.utf8.count ?? 0) <= 256 else { throw UsageIndexError.resourceLimited }
-            deltas.append(ClaudeUsageDelta(messageId: id, date: date, tokens: tokens, model: next.model,
-                                          projectPath: next.project ?? "", sessionId: session))
+            deltas.append(ClaudeUsageDelta(messageId: id, date: date, tokens: parsedUsage.tokens, model: next.model,
+                                          projectPath: next.project ?? "", sessionId: session,
+                                          serviceTier: parsedUsage.serviceTier))
         }
         next.cursor = result.cursor
         if subagent, let start = next.firstTimestamp, let end = next.lastTimestamp, end.timeIntervalSince(start) >= 1 {
@@ -1402,9 +1465,9 @@ enum ClaudeIncrementalAdapter {
     }
 }
 
-func priceArchivedClaude(tokens: TokenBreakdown, model: String?) -> PricedTokenUsage {
-    PricedTokenUsage(tokens: tokens, estimatedCostUSD: claudeEstimatedCostUSD(tokens: tokens, model: model),
-                    usesReferencePricing: claudeModelPrice(for: model).usesReferencePricing)
+func priceArchivedClaude(tokens: TokenBreakdown, model: String?, serviceTier: String? = nil) -> PricedTokenUsage {
+    PricedTokenUsage(tokens: tokens, estimatedCostUSD: claudeEstimatedCostUSD(tokens: tokens, model: model, serviceTier: serviceTier),
+                    usesReferencePricing: claudeModelPrice(for: model).isReference(serviceTier: serviceTier))
 }
 
 

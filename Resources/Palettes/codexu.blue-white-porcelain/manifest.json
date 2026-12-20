@@ -17,5 +17,6 @@
   "author": { "name": "codexU contributors", "url": "https://github.com/shanggqm/codexU" },
   "license": "MIT",
   "source": { "type": "original-design-translation", "note": "Inspired by blue-and-white porcelain and Song celadon crackle; not an official artifact color measurement." },
+  "artworkMotif": "porcelain",
   "capabilities": ["color-tokens", "svg-patterns", "lod-assets"]
 }

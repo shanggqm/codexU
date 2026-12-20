@@ -49,6 +49,7 @@ struct WarehouseUsageBucketDelta: Codable, Equatable {
     var totalTokens: Int64
     var billableCachedTokens: Int64
     var billableCacheWriteTokens: Int64
+    var billableCacheWrite1hTokens: Int64 = 0
     var eventCount: Int
     var lastActiveMs: Int64
 }
@@ -76,6 +77,8 @@ struct WarehouseInferenceSample: Codable, Equatable {
     let durationMs: Int64
     let outputTokens: Int64
     let reasoningTokens: Int64
+    var inputTokens: Int64 = 0
+    var cachedInputTokens: Int64 = 0
 }
 
 struct WarehouseLeadershipInterval: Codable, Equatable {

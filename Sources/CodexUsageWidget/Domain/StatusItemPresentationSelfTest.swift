@@ -688,6 +688,79 @@ enum StatusItemPresentationSelfTest {
             "non-authoritative local-only data must not redefine the quota topology"
         )
 
+        // All-runtime (.all) aggregate status item presentation & rendering
+        let aggCodex = RuntimeUsageSnapshot(
+            scope: .codex,
+            snapshot: UsageSnapshot(
+                refreshedAt: now, account: nil, limitId: "codex", limitName: "Codex",
+                quotaReadSucceeded: true,
+                fiveHourQuota: RateWindow(usedPercent: 30, windowDurationMins: 300, resetsAt: now.addingTimeInterval(3600)),
+                sevenDayQuota: RateWindow(usedPercent: 45, windowDurationMins: 10_080, resetsAt: now.addingTimeInterval(86_400)),
+                monthlyQuota: nil, credits: nil, cloudLifetimeTokens: nil, local: nil, taskBoard: nil, messages: []
+            ),
+            status: .available, quotaSourceLabel: "live", usageSourceLabel: "local"
+        )
+        let aggClaude = RuntimeUsageSnapshot(
+            scope: .claudeCode,
+            snapshot: UsageSnapshot(
+                refreshedAt: now, account: nil, limitId: "claude-code", limitName: "Claude Code",
+                quotaReadSucceeded: true,
+                fiveHourQuota: RateWindow(usedPercent: 72, windowDurationMins: 300, resetsAt: now.addingTimeInterval(1800)),
+                sevenDayQuota: RateWindow(usedPercent: 20, windowDurationMins: 10_080, resetsAt: now.addingTimeInterval(172_800)),
+                monthlyQuota: nil, credits: nil, cloudLifetimeTokens: nil, local: nil, taskBoard: nil, messages: []
+            ),
+            status: .available, quotaSourceLabel: "live", usageSourceLabel: "local"
+        )
+        let aggSummary = AggregateQuotaSummary.build(
+            from: [aggCodex, aggClaude],
+            visibleScopes: [.codex, .claudeCode],
+            now: now
+        )
+        let aggSourceZH = StatusItemSourceSnapshot.aggregate(
+            summary: aggSummary,
+            todayTokens: 3_456_789,
+            language: .zh
+        )
+        expect(aggSourceZH.viewScope == .all, "aggregate status source should use .all viewScope")
+        expect(aggSourceZH.runtime == nil, "aggregate status source concrete runtime should be nil")
+        expect(aggSourceZH.fiveHourRemainingPercent == 28, "aggregate 5h remaining should reflect bottleneck Claude 28%")
+        expect(aggSourceZH.sevenDayRemainingPercent == 55, "aggregate 7d remaining should reflect bottleneck Codex 55%")
+        expect(aggSourceZH.todayTokens == 3_456_789, "aggregate todayTokens should preserve summed tokens")
+
+        var aggRichPrefs = StatusItemPreferences.default
+        aggRichPrefs.visibleMetrics.insert(.todayTokens)
+        let aggRichZH = builder.build(source: aggSourceZH, preferences: aggRichPrefs, language: .zh, now: now)
+        expect(aggRichZH.viewScope == .all, "aggregate presentation should propagate .all viewScope")
+        expect(aggRichZH.todayMetric?.value == "3.5M", "aggregate rich status item should format summed today tokens")
+        expect(aggRichZH.tooltip.contains("全部"), "Chinese aggregate tooltip should include 全部 label")
+        expect(aggRichZH.tooltip.contains("Codex") && aggRichZH.tooltip.contains("Claude Code"),
+               "aggregate tooltip should include per-runtime summary breakdown")
+
+        let aggSourceEN = StatusItemSourceSnapshot.aggregate(
+            summary: aggSummary,
+            todayTokens: 3_456_789,
+            language: .en
+        )
+        let aggRichEN = builder.build(source: aggSourceEN, preferences: aggRichPrefs, language: .en, now: now)
+        expect(aggRichEN.tooltip.contains("All"), "English aggregate tooltip should include All label")
+
+        for mode in [StatusItemDisplayMode.minimal, .classic, .rich] {
+            var prefs = aggRichPrefs
+            prefs.displayMode = mode
+            let pres = builder.build(source: aggSourceEN, preferences: prefs, language: .en, now: now)
+            let img = renderer.render(pres, tokens: lightTokens, appearance: NSAppearance(named: .aqua))
+            if let bitmap = img.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)) {
+                let hasPixel = (0..<bitmap.pixelsHigh).contains { y in
+                    (0..<bitmap.pixelsWide).contains { x in
+                        (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.05
+                    }
+                }
+                expect(hasPixel, "aggregate \(mode.rawValue) status item should render visible pixels")
+            } else {
+                failures.append("aggregate \(mode.rawValue) status item should produce a readable bitmap")
+            }
+        }
+
         if failures.isEmpty {
             print("status item self-test passed")
             return true

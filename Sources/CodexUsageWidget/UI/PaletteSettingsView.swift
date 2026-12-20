@@ -22,6 +22,7 @@ struct PaletteSettingsView: View {
                 authorName: "codexU contributors",
                 sourceType: "original",
                 lifecycle: .stable,
+                artworkMotif: .prism,
                 isOfficial: true,
                 isDefault: true
             )
@@ -84,6 +85,9 @@ struct PaletteSettingsView: View {
 struct PaletteLibraryView: View {
     @ObservedObject var settings: AppSettings
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @StateObject private var activityObserver = PaletteLibraryActivityObserver()
+    @State private var hoveredPaletteID: String?
 
     private var descriptors: [PaletteDescriptor] {
         settings.paletteCatalog.descriptors(
@@ -133,7 +137,17 @@ struct PaletteLibraryView: View {
                                 descriptor: descriptor,
                                 catalog: settings.paletteCatalog,
                                 language: settings.language,
-                                selected: descriptor.id == settings.paletteID
+                                selected: descriptor.id == settings.paletteID,
+                                isLiveAnimating: activityObserver.canAnimate && hoveredPaletteID == descriptor.id,
+                                onHoverChanged: { isHovering in
+                                    if isHovering {
+                                        if activityObserver.canAnimate {
+                                            hoveredPaletteID = descriptor.id
+                                        }
+                                    } else if hoveredPaletteID == descriptor.id {
+                                        hoveredPaletteID = nil
+                                    }
+                                }
                             ) {
                                 settings.selectPalette(descriptor.id)
                             }
@@ -144,6 +158,19 @@ struct PaletteLibraryView: View {
                     .padding(.bottom, 16)
                 }
             }
+        }
+        .background(
+            PaletteLibraryWindowBridge(observer: activityObserver, reduceMotion: reduceMotion)
+                .allowsHitTesting(false)
+        )
+        .onChange(of: activityObserver.canAnimate) { canAnimate in
+            if !canAnimate {
+                hoveredPaletteID = nil
+            }
+        }
+        .onDisappear {
+            hoveredPaletteID = nil
+            activityObserver.detach()
         }
         .frame(minWidth: 660, minHeight: 300)
         .appVisualEnvironment(
@@ -184,6 +211,8 @@ private struct PaletteArtworkCard: View {
     let catalog: PaletteCatalog
     let language: WidgetLanguage
     let selected: Bool
+    let isLiveAnimating: Bool
+    let onHoverChanged: (Bool) -> Void
     let onSelect: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -204,17 +233,43 @@ private struct PaletteArtworkCard: View {
     }
 
     var body: some View {
+        let restingSnapshot = PaletteMotifMetalEngine.shared.restingSnapshot(
+            paletteID: descriptor.id,
+            motif: descriptor.artworkMotif,
+            light: lightTokens,
+            dark: darkTokens
+        )
         Button(action: onSelect) {
             ZStack {
-                HStack(spacing: 0) {
-                    PaletteArtworkHalf(tokens: lightTokens, appearance: .light)
-                    PaletteArtworkHalf(tokens: darkTokens, appearance: .dark)
+                if let restingSnapshot {
+                    Image(nsImage: restingSnapshot)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFill()
+                        .accessibilityHidden(true)
+                } else {
+                    HStack(spacing: 0) {
+                        PaletteArtworkHalf(tokens: lightTokens, appearance: .light)
+                        PaletteArtworkHalf(tokens: darkTokens, appearance: .dark)
+                    }
+                    .overlay(alignment: .center) {
+                        Rectangle()
+                            .fill(Color.white.opacity(0.24))
+                            .frame(width: 0.75)
+                            .blendMode(.overlay)
+                    }
                 }
-                .overlay(alignment: .center) {
-                    Rectangle()
-                        .fill(Color.white.opacity(0.24))
-                        .frame(width: 0.75)
-                        .blendMode(.overlay)
+
+                if isLiveAnimating && !reduceMotion && PaletteMotifMetalEngine.shared.isAvailable {
+                    PaletteMotifLiveMetalView(
+                        paletteID: descriptor.id,
+                        motif: descriptor.artworkMotif,
+                        lightTokens: lightTokens,
+                        darkTokens: darkTokens,
+                        reduceMotion: reduceMotion
+                    )
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
 
                 VStack(spacing: 1.5) {
@@ -229,8 +284,8 @@ private struct PaletteArtworkCard: View {
                     .foregroundStyle(Color.white)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4.5)
-                    .background(Color.black.opacity(0.20), in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.30), lineWidth: 0.7))
+                    .background(Color.black.opacity(0.26), in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.32), lineWidth: 0.7))
                     .shadow(color: Color.black.opacity(0.24), radius: 5, y: 2)
 
                 if selected {
@@ -253,22 +308,32 @@ private struct PaletteArtworkCard: View {
                     .strokeBorder(
                         selected || focused
                             ? lightTokens.selection.focusRing.color
-                            : Color.white.opacity(hovering ? 0.52 : 0.24),
+                            : Color.white.opacity(isLiveAnimating ? 0.56 : (hovering ? 0.44 : 0.24)),
                         lineWidth: selected || focused ? 2.0 : 0.7
                     )
             }
-            .brightness(hovering ? 0.035 : 0)
+            .brightness(isLiveAnimating || hovering ? 0.03 : 0)
+            .scaleEffect(isLiveAnimating && !reduceMotion ? 1.012 : 1.0)
             .shadow(
                 color: selected
-                    ? lightTokens.selection.focusRing.color.opacity(0.30)
-                    : Color.black.opacity(hovering ? 0.24 : 0.15),
-                radius: selected ? 10 : (hovering ? 8 : 5),
-                y: hovering ? 4 : 2
+                    ? lightTokens.selection.focusRing.color.opacity(0.32)
+                    : Color.black.opacity(isLiveAnimating || hovering ? 0.26 : 0.15),
+                radius: selected ? 10 : (isLiveAnimating || hovering ? 9 : 5),
+                y: isLiveAnimating || hovering ? 4 : 2
             )
         }
         .buttonStyle(.plain)
         .focused($focused)
-        .onHover { hovering = $0 }
+        .onHover { isHovering in
+            hovering = isHovering
+            onHoverChanged(isHovering)
+        }
+        .onChange(of: isLiveAnimating) { active in
+            if !active && hovering {
+                hovering = false
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isLiveAnimating)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: hovering)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: selected)
         .help(descriptor.shortDescription)

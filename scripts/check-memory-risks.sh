@@ -154,6 +154,12 @@ require_literal Sources/CodexUsageWidget/Services/Warehouse/WarehouseSchema.swif
   'static let maxPageCount: Int64 = 32_768' '本地数仓缺少数据库页数硬上限'
 require_literal Sources/CodexUsageWidget/Services/Warehouse/WarehouseStore.swift \
   'compactionBatchLimit = 256' '本地数仓窗口回收缺少单批行数边界'
+require_literal Sources/CodexUsageWidget/Providers/Antigravity/AntigravityQuotaReader.swift \
+  'static let maximumOutputBytes = 512 * 1_024' 'Antigravity agy CLI 读取缺少输出字节上限'
+require_literal Sources/CodexUsageWidget/Providers/Antigravity/AntigravityQuotaReader.swift \
+  'static let defaultTimeoutSeconds: TimeInterval = 15.0' 'Antigravity agy CLI 读取缺少独立超时上限'
+require_literal Sources/CodexUsageWidget/Providers/Antigravity/AntigravityQuotaReader.swift \
+  'POSIX_SPAWN_SETPGROUP' 'Antigravity agy CLI 进程缺少独立进程组隔离，超时可能遗留孤儿进程'
 require_literal scripts/test-history-index.sh \
   'warehouse' '历史及首页回归脚本未包含本地数仓自测'
 require_literal scripts/build-release-artifacts.sh \

@@ -292,6 +292,114 @@ enum HomeStartupSelfTest {
                    "live updates must preserve the six-card column limit")
         }
 
+        // Transient quota failures for Codex/Antigravity auto-retry once and recover;
+        // missing CLI failures do not auto-retry; refreshUnavailableQuotas only retries failed scopes.
+        do {
+            let quotaCalls = SourceCounter()
+            var loaders = emptyLoaders()
+            loaders.quota = { scope, ctx in
+                let call = quotaCalls.next(scope: scope)
+                switch scope {
+                case .codex:
+                    if call == 1 {
+                        return RuntimeUsageSnapshot(
+                            scope: .codex,
+                            snapshot: UsageSnapshot(
+                                refreshedAt: ctx.now, account: nil, limitId: nil, limitName: nil,
+                                quotaReadSucceeded: false, fiveHourQuota: nil, sevenDayQuota: nil,
+                                monthlyQuota: nil, credits: nil, cloudLifetimeTokens: nil,
+                                local: nil, taskBoard: nil, messages: ["app-server 响应超时"]
+                            ),
+                            status: .unavailable, quotaSourceLabel: "Codex", usageSourceLabel: "Local"
+                        )
+                    }
+                    return makeRuntime(.codex, observedAt: ctx.now, usedPercent: 31)
+                case .antigravity:
+                    if call <= 2 {
+                        return RuntimeUsageSnapshot(
+                            scope: .antigravity,
+                            snapshot: UsageSnapshot(
+                                refreshedAt: ctx.now, account: nil, limitId: nil, limitName: nil,
+                                quotaReadSucceeded: false, fiveHourQuota: nil, sevenDayQuota: nil,
+                                monthlyQuota: nil, credits: nil, cloudLifetimeTokens: nil,
+                                local: nil, taskBoard: nil, messages: ["agy usage 超时"]
+                            ),
+                            status: .unavailable, quotaSourceLabel: "agy", usageSourceLabel: "Local"
+                        )
+                    }
+                    return makeRuntime(.antigravity, observedAt: ctx.now, usedPercent: 14)
+                case .claudeCode:
+                    return RuntimeUsageSnapshot(
+                        scope: .claudeCode,
+                        snapshot: UsageSnapshot(
+                            refreshedAt: ctx.now, account: nil, limitId: nil, limitName: nil,
+                            quotaReadSucceeded: false, fiveHourQuota: nil, sevenDayQuota: nil,
+                            monthlyQuota: nil, credits: nil, cloudLifetimeTokens: nil,
+                            local: nil, taskBoard: nil, messages: ["额度需要 Claude Code active session 快照"]
+                        ),
+                        status: .snapshotNeeded, quotaSourceLabel: "Claude", usageSourceLabel: "Local"
+                    )
+                }
+            }
+            let coordinator = UsageRefreshCoordinator(
+                loaders: loaders, foregroundDeadline: 0.2, historyDelay: 0.5, quotaRetryDelay: 0.04
+            )
+            var latest: HomePresentation?
+            coordinator.onChange = { latest = $0 }
+            coordinator.start(context: context)
+            defer { coordinator.stop() }
+            expect(waitUntil { latest?.snapshot.runtime(for: .codex)?.snapshot.fiveHourQuota?.usedPercent == 31 },
+                   "transient Codex quota failure should auto-retry once and recover")
+            expect(waitUntil { quotaCalls.value(scope: .antigravity) == 2 },
+                   "transient Antigravity quota failure should auto-retry once")
+            pump(for: 0.08)
+            expect(quotaCalls.value(scope: .antigravity) == 2,
+                   "quota auto-retry must be bounded to one retry per refresh cycle")
+            expect(quotaCalls.value(scope: .claudeCode) == 1,
+                   "Claude Code snapshot-based quota must not auto-retry")
+
+            let triggered = coordinator.refreshUnavailableQuotas(scopes: RuntimeScope.allCases, context: context)
+            expect(triggered, "refreshUnavailableQuotas should launch for failed retryable scopes")
+            expect(waitUntil { latest?.snapshot.runtime(for: .antigravity)?.snapshot.fiveHourQuota?.usedPercent == 14 },
+                   "refreshUnavailableQuotas should recover failed Antigravity quota")
+            expect(quotaCalls.value(scope: .codex) == 2,
+                   "refreshUnavailableQuotas must skip already-succeeded Codex quota")
+            expect(quotaCalls.value(scope: .claudeCode) == 1,
+                   "refreshUnavailableQuotas must skip Claude Code")
+        }
+
+        // Permanent missing-CLI errors must not trigger background retries.
+        do {
+            let quotaCalls = SourceCounter()
+            var loaders = emptyLoaders()
+            loaders.quota = { scope, ctx in
+                _ = quotaCalls.next(scope: scope)
+                let msg = scope == .antigravity ? "未检测到 agy CLI" : "未找到 codex 可执行文件"
+                return RuntimeUsageSnapshot(
+                    scope: scope,
+                    snapshot: UsageSnapshot(
+                        refreshedAt: ctx.now, account: nil, limitId: nil, limitName: nil,
+                        quotaReadSucceeded: false, fiveHourQuota: nil, sevenDayQuota: nil,
+                        monthlyQuota: nil, credits: nil, cloudLifetimeTokens: nil,
+                        local: nil, taskBoard: nil, messages: [msg]
+                    ),
+                    status: .unavailable, quotaSourceLabel: "", usageSourceLabel: ""
+                )
+            }
+            let coordinator = UsageRefreshCoordinator(
+                loaders: loaders, foregroundDeadline: 0.2, historyDelay: 0.5, quotaRetryDelay: 0.03
+            )
+            coordinator.start(context: context)
+            defer { coordinator.stop() }
+            expect(waitUntil { quotaCalls.value(scope: .codex) == 1 && quotaCalls.value(scope: .antigravity) == 1 },
+                   "missing-CLI test must complete initial quota reads")
+            pump(for: 0.08)
+            expect(quotaCalls.value(scope: .codex) == 1 && quotaCalls.value(scope: .antigravity) == 1,
+                   "missing-CLI errors must not auto-retry")
+            expect(!coordinator.refreshUnavailableQuotas(scopes: [.codex, .antigravity], context: context),
+                   "refreshUnavailableQuotas must skip missing-CLI runtimes")
+        }
+
         if failures.isEmpty {
             print("Home startup self-test passed: bounded foreground waiting, real cache restore, independent data, late replies, timezone, tasks")
             return true
@@ -424,5 +532,11 @@ private final class SourceCounter {
         defer { lock.unlock() }
         counts[scope, default: 0] += 1
         return counts[scope]!
+    }
+
+    func value(scope: RuntimeScope) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return counts[scope, default: 0]
     }
 }

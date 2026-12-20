@@ -6,6 +6,7 @@ import SQLite3
 struct WarehouseStatFingerprint: Equatable {
     var codexDBStamp: String = ""
     var claudeDirStamp: String = ""
+    var antigravityStamp: String = ""
 }
 
 enum WarehouseDetectionMode {
@@ -27,6 +28,37 @@ struct DiscoveredSourceMeta: Equatable {
     let automationID: String?
     let createdAtMs: Int64
     let updatedAtMs: Int64
+    let parentLogicalID: String?
+
+    init(
+        runtime: String,
+        logicalID: String,
+        rawLocator: String,
+        locatorRank: String,
+        threadModel: String?,
+        projectPath: String,
+        projectKey: String,
+        projectName: String,
+        sourceKind: String,
+        automationID: String?,
+        createdAtMs: Int64,
+        updatedAtMs: Int64,
+        parentLogicalID: String? = nil
+    ) {
+        self.runtime = runtime
+        self.logicalID = logicalID
+        self.rawLocator = rawLocator
+        self.locatorRank = locatorRank
+        self.threadModel = threadModel
+        self.projectPath = projectPath
+        self.projectKey = projectKey
+        self.projectName = projectName
+        self.sourceKind = sourceKind
+        self.automationID = automationID
+        self.createdAtMs = createdAtMs
+        self.updatedAtMs = updatedAtMs
+        self.parentLogicalID = parentLogicalID
+    }
 }
 
 struct WarehouseDetectionResult {
@@ -119,8 +151,31 @@ final class WarehouseChangeDetector {
             }
         }
 
+        let agyRoots = AntigravitySourceRoots.existingRoots(home: context.homeDirectory)
+        let agyStamp = computeAntigravityStamp(roots: agyRoots)
+        var agyRows: [DiscoveredSourceMeta] = []
+        var ranFullAgyScan = false
+        var agyScanComplete = true
+        let hasKnownAgy = knownCursors.values.contains { $0.runtime == "antigravity" }
+        if mode != .diffIfStatChanged || agyStamp != previous.antigravityStamp || (knownCursors.isEmpty && !agyRoots.isEmpty) || (hasKnownAgy && agyRoots.isEmpty) {
+            let agyHotMs: Int64? = (mode == .hotTodayOnly) ? hotThresholdMs : nil
+            let agyRes = discoverAntigravitySources(roots: agyRoots, hotThresholdMs: agyHotMs)
+            agyRows = agyRes.rows
+            agyScanComplete = agyRes.complete
+            for row in agyRows {
+                locatorByKey["\(row.runtime):\(row.logicalID)"] = row
+                if !row.projectPath.isEmpty {
+                    projectPaths[row.projectKey] = row.projectPath
+                }
+            }
+            if agyScanComplete {
+                next.antigravityStamp = agyStamp
+                ranFullAgyScan = (agyHotMs == nil)
+            }
+        }
+
         var candidates: [DiscoveredSourceMeta] = []
-        for meta in (codexRows + claudeRows) {
+        for meta in (codexRows + claudeRows + agyRows) {
             let key = "\(meta.runtime):\(meta.logicalID)"
             guard let existing = knownCursors[key] else {
                 candidates.append(meta)
@@ -152,11 +207,17 @@ final class WarehouseChangeDetector {
         }
 
         var disappeared: [Int64] = []
-        if ranFullCodexScan || ranFullClaudeScan {
+        if ranFullCodexScan || ranFullClaudeScan || ranFullAgyScan {
             let liveKeys = Set(locatorByKey.keys)
             for (key, digest) in knownCursors {
-                let isCodex = digest.runtime == "codex"
-                if ((isCodex && ranFullCodexScan) || (!isCodex && ranFullClaudeScan)),
+                let scanned: Bool
+                switch digest.runtime {
+                case "codex":       scanned = ranFullCodexScan
+                case "claude-code": scanned = ranFullClaudeScan
+                case "antigravity": scanned = ranFullAgyScan
+                default:            scanned = false
+                }
+                if scanned,
                    !liveKeys.contains(key),
                    digest.status != "missing_preserved" {
                     disappeared.append(digest.sourcePK)
@@ -168,7 +229,7 @@ final class WarehouseChangeDetector {
         let hot = candidates.filter { $0.updatedAtMs >= hotThresholdMs }
         let backfill = candidates.filter { $0.updatedAtMs < hotThresholdMs }
         let changed = !candidates.isEmpty || !disappeared.isEmpty || next != previous
-        let scanComplete = codexScanComplete && claudeScanComplete
+        let scanComplete = codexScanComplete && claudeScanComplete && agyScanComplete
 
         return WarehouseDetectionResult(
             changed: changed,
@@ -360,6 +421,171 @@ final class WarehouseChangeDetector {
             }
         }
         return (out, res.complete)
+    }
+
+    private struct AntigravitySummaryMeta {
+        let workspacePath: String
+        let parentConversationID: String
+        let updatedMs: Int64
+    }
+
+    private func discoverAntigravitySources(
+        roots: [URL],
+        hotThresholdMs: Int64?
+    ) -> (rows: [DiscoveredSourceMeta], complete: Bool) {
+        guard !roots.isEmpty else { return ([], true) }
+        let fm = FileManager.default
+        struct Candidate {
+            let meta: DiscoveredSourceMeta
+            let mtimeNsec: Int64
+            let rootPriority: Int
+        }
+        var dedupByConversation: [String: Candidate] = [:]
+
+        for (rootIdx, root) in roots.enumerated() {
+            let summaries = readAntigravitySummaryMetadata(
+                dbURL: root.appendingPathComponent("conversation_summaries.db")
+            )
+            let brainURL = root.appendingPathComponent("brain", isDirectory: true)
+            guard let convDirs = try? fm.contentsOfDirectory(
+                at: brainURL,
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+
+            for convDir in convDirs {
+                let vals = try? convDir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                guard vals?.isSymbolicLink != true, vals?.isDirectory == true else { continue }
+                let convID = convDir.lastPathComponent
+                guard !convID.isEmpty else { continue }
+
+                let transcriptURL = convDir
+                    .appendingPathComponent(".system_generated", isDirectory: true)
+                    .appendingPathComponent("logs", isDirectory: true)
+                    .appendingPathComponent("transcript.jsonl")
+
+                var st = stat()
+                guard lstat(transcriptURL.path, &st) == 0,
+                      (st.st_mode & S_IFMT) == S_IFREG,
+                      st.st_size > 0 else { continue }
+
+                let mtimeMs = Int64(st.st_mtimespec.tv_sec) * 1000 + Int64(st.st_mtimespec.tv_nsec) / 1_000_000
+                let mtimeNsec = Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec)
+                if let hotThresholdMs, mtimeMs < hotThresholdMs { continue }
+
+                let summary = summaries[convID]
+                let projectPath = summary?.workspacePath ?? ""
+                let projectKey = UsageLeadershipAdapter.projectID(runtime: "antigravity", path: projectPath)
+                let projectName = projectPath.isEmpty
+                    ? "Antigravity"
+                    : URL(fileURLWithPath: projectPath).lastPathComponent
+                let parentID = summary?.parentConversationID ?? ""
+                let isSubagent = !parentID.isEmpty
+                let updatedMs = max(mtimeMs, summary?.updatedMs ?? 0)
+
+                let meta = DiscoveredSourceMeta(
+                    runtime: "antigravity",
+                    logicalID: convID,
+                    rawLocator: transcriptURL.path,
+                    locatorRank: "\(rootIdx):\(transcriptURL.path)",
+                    threadModel: nil,
+                    projectPath: projectPath,
+                    projectKey: projectKey,
+                    projectName: projectName,
+                    sourceKind: isSubagent ? "subagent" : "main",
+                    automationID: nil,
+                    createdAtMs: 0,
+                    updatedAtMs: updatedMs,
+                    parentLogicalID: isSubagent ? parentID : nil
+                )
+
+                if let prev = dedupByConversation[convID] {
+                    let newer = mtimeNsec > prev.mtimeNsec
+                        || (mtimeNsec == prev.mtimeNsec && rootIdx < prev.rootPriority)
+                    if newer {
+                        dedupByConversation[convID] = Candidate(meta: meta, mtimeNsec: mtimeNsec, rootPriority: rootIdx)
+                    }
+                } else {
+                    dedupByConversation[convID] = Candidate(meta: meta, mtimeNsec: mtimeNsec, rootPriority: rootIdx)
+                }
+            }
+        }
+
+        return (dedupByConversation.values.map(\.meta), true)
+    }
+
+    private func readAntigravitySummaryMetadata(dbURL: URL) -> [String: AntigravitySummaryMeta] {
+        var st = stat()
+        guard lstat(dbURL.path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG else { return [:] }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
+              let db else {
+            if let db { sqlite3_close(db) }
+            return [:]
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 100)
+
+        let deadline = Deadline(seconds: 2)
+        sqlite3_progress_handler(db, 1000, { ptr in
+            guard let ptr else { return 1 }
+            return Unmanaged<Deadline>.fromOpaque(ptr).takeUnretainedValue().expired ? 1 : 0
+        }, Unmanaged.passUnretained(deadline).toOpaque())
+        defer { sqlite3_progress_handler(db, 0, nil, nil) }
+
+        let sql = """
+        SELECT conversation_id, workspace_uris, COALESCE(parent_conversation_id, ''), last_modified_time
+        FROM conversation_summaries
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [:] }
+        defer { sqlite3_finalize(stmt) }
+
+        var map: [String: AntigravitySummaryMeta] = [:]
+        while !deadline.expired && sqlite3_step(stmt) == SQLITE_ROW {
+            guard let convID = WarehouseStore.colText(stmt, 0), !convID.isEmpty else { continue }
+            let wsPath = AntigravitySourceRoots.primaryWorkspacePath(from: WarehouseStore.colText(stmt, 1))
+            let parentID = WarehouseStore.colText(stmt, 2) ?? ""
+            let updatedMs = WarehouseStore.colText(stmt, 3).flatMap(AntigravityDateParser.parseEpochMs) ?? 0
+            map[convID] = AntigravitySummaryMeta(
+                workspacePath: wsPath,
+                parentConversationID: parentID,
+                updatedMs: updatedMs
+            )
+        }
+        return map
+    }
+
+    private func computeAntigravityStamp(roots: [URL]) -> String {
+        guard !roots.isEmpty else { return "missing" }
+        let fm = FileManager.default
+        var parts: [String] = []
+        var count = 0
+        for root in roots {
+            parts.append("db:\(root.path):\(fileAndWALStamp(root.appendingPathComponent("conversation_summaries.db")))")
+            let brainURL = root.appendingPathComponent("brain", isDirectory: true)
+            guard let convDirs = try? fm.contentsOfDirectory(
+                at: brainURL,
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            for convDir in convDirs {
+                count += 1
+                if count > 4096 { break }
+                let transcriptPath = convDir
+                    .appendingPathComponent(".system_generated/logs/transcript.jsonl")
+                    .path
+                var st = stat()
+                guard lstat(transcriptPath, &st) == 0,
+                      (st.st_mode & S_IFMT) == S_IFREG else { continue }
+                parts.append("tr:\(transcriptPath):\(st.st_ino):\(st.st_size):\(st.st_mtimespec.tv_sec):\(st.st_mtimespec.tv_nsec)")
+            }
+        }
+        parts.sort()
+        var hasher = SHA256()
+        for p in parts { hasher.update(data: Data(p.utf8)); hasher.update(data: Data([10])) }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     private func fileAndWALStamp(_ dbURL: URL) -> String {

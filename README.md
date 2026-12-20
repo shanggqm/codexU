@@ -1,83 +1,106 @@
 # codexU
 
-codexU 是一个使用 Swift 构建的 macOS 菜单栏与桌面应用，用来查看 OpenAI Codex / ChatGPT Codex 和 Claude Code 的额度窗口、token 用量、今日任务和本机 AI 领导力。它把常用信息放在菜单栏和主窗口里，帮助你快速判断剩余额度、重置时间、当天工作进展，以及一个人正在调动多少 AI 劳动力。
+codexU 是一个使用 Swift 构建的 macOS 菜单栏与桌面应用，用来统一查看 **OpenAI Codex / ChatGPT Codex**、**Claude Code** 和 **Google Antigravity** 的额度窗口、token 用量、月度等效价值（羊毛进度）、推理性能、今日任务与本机 AI 领导力。它把高频关注的信息收进菜单栏和 Liquid Glass 主窗口里，帮助你快速判断剩余额度、重置时间、模型体感状态、当天工作进展，以及一个人正在调动多少 AI 劳动力。
 
 项目另提供基于 Tauri + Rust 的 [Windows 适配版](docs/WINDOWS.md)，覆盖 macOS 版中 Codex 相关功能的子集。下文功能与操作说明以 macOS 版为主。
 
-![codexU v1.2.0 AI 领导力评估模型](docs/screenshot-v1.2.0-ai-leadership.png)
+![codexU 多端汇总模式、顶栏一体化会员等级按钮与用量趋势](docs/screenshot-all-runtimes-overview.png)
 
 ## 全网首推：AI 领导力评估模型
 
 - **一眼看懂 AI 组织规模**：主视觉同时展示领导力得分、28 天领导 Agent 数、AI 工时和峰值并发；轨道节点随今日 Agent 动态运行。
 - **不是靠 token 刷分**：只使用本机可验证或可推导的 Agent 生命周期、父子关系、并发与自主运行证据；不可靠的成本、交付和估算区间不进入得分。
-- **Codex + Claude Code 合并评估**：AI 领导力衡量的是你调动的完整 AI 劳动力，不按 Runtime 拆分，也不把跨项目峰值简单相加。
+- **Codex + Claude Code + Antigravity 三端合并评估**：AI 领导力衡量的是你调动的完整 AI 劳动力，不按 Runtime 拆分，也不把跨项目峰值简单相加。
 - **从“碳基牛马”到“人类最强者”**：七级徽章、固定 0–100 等级进度与指挥半径动效，让得分既可解释，也有鲜明的个人成长标识。
 - **本地优先、隐私优先**：评分全程在 Mac 本机完成，不上传 usage、线程、路径、日志或账户数据。
+
+![codexU AI 领导力评估模型详情视图](docs/screenshot-v1.2.0-ai-leadership.png)
 
 [产品官网](https://shanggqm.github.io/codexU-site/) · [下载最新版本](https://github.com/shanggqm/codexU/releases/latest) · [English](README.en.md)
 
 ## 界面截图
 
-![codexU v1.1.0 配色图库、设置与主界面](docs/screenshot-v1.1.0-palette-gallery.png)
+### Google Antigravity 多组配额、羊毛进度与任务看板
 
-![codexU 今日任务视图](docs/screenshot-v0.3.0-today.png)
+![codexU Google Antigravity 视图：多配额分组、羊毛进度与任务看板](docs/screenshot-antigravity-wool.png)
 
-![codexU 用量趋势视图](docs/screenshot-v0.3.0-usage.png)
+### Codex 四档羊毛进度与推理性能（耗时与流速）
 
-![codexU 项目排行视图](docs/screenshot-v0.3.0-projects.png)
+![codexU Codex 四档羊毛进度与推理耗时流速散点图](docs/screenshot-codex-inference-overview.png)
 
-![codexU Skill 使用视图](docs/screenshot-v0.3.0-skills.png)
+### 推理性能：思考 Token 占比与单次调用明细
+
+![codexU 推理性能：思考 Token 占比与悬停明细](docs/screenshot-inference-reasoning-share.png)
+
+### 推理性能：24h 时段表现、降智监测与上下文缓存负载
+
+![codexU 推理性能：24h 时段与降智监测、上下文负载与缓存命中影响](docs/screenshot-inference-drift-context.png)
+
+### UI 主题集成：12 套 Liquid Glass 配色图库与「Codex 阅读样式」书笺画廊
+
+![codexU 12 套内置 Liquid Glass 配色图库与 Metal 悬浮流光画卷](docs/screenshot-palette-gallery-12.png)
+
+![codexU Codex 阅读样式 3 列书笺画廊](docs/screenshot-codex-reader-gallery.png)
 
 ## 适合谁
 
-- 经常使用 OpenAI Codex、Codex CLI 或 Codex 桌面应用的开发者。
-- 同时使用 Codex 和 Claude Code 做开发，希望在一个入口查看两边本机用量的人。
-- 需要快速查看 5 小时/7 天额度、token 用量和重置时间的 ChatGPT Pro / Team 用户。
-- 想在桌面查看 Codex 使用状态、减少反复打开浏览器或终端的人。
+- 经常使用 OpenAI Codex、Codex CLI、Claude Code 或 Google Antigravity（App / CLI / IDE）的开发者。
+- 同时订阅多个 AI 编码工具，希望在一个入口横向对比剩余额度、会员档位、月度回本进度与总消耗的人。
+- 关注模型实测耗时、思考占比、时段波动（降智风险）与上下文缓存命中的重度用户。
+- 想在桌面快速查看多端 AI 工作状态、切换 Codex 主题与阅读样式，减少反复切浏览器或终端的人。
 
-## 功能
+## 核心功能
 
-- 提供默认、青花瓷、故宫红、千里江山、敦煌飞天和兰亭晨曦六套受控配色，可在独立 Liquid Glass 配色图库中即时预览和切换；社区配色通过仓库审核、许可证检查和 CI 渲染验证后随应用内置，不支持用户侧任意安装。
-- 展示 Codex 5 小时和 7 天额度的剩余比例、已用比例和重置时间；按协议返回的实际窗口时长识别额度类型，并根据可信响应自适应单环/双环、单进度条/双进度条布局。
-- Codex 返回可用额度重置次数时，在主界面额度环下方固定展示总数和最早到期的两条明细；其余信息可悬停查看与用量趋势同款的完整 tip。若服务端只返回总数，会明确提示部分到期时间未提供。字段缺失、次数为 0 或 Claude Code 不支持时不显示。
-- 新增状态栏 Runtime 菜单：点击菜单栏图标后先展示 Codex / Claude Code 卡片、5 小时和 7 日剩余、今日 token 与总 token。
-- 状态栏支持简约、经典、丰富三档透明显示：简约保留加粗额度环，经典在独立进度环内显示额度数字，丰富展示完整标签、进度条和重置时间；只有一个有效额度窗口时会自动收敛为单额度布局。
-- 环形额度保留完整粒子效果；默认只在主窗口可见、置前且聚焦时渲染，省电模式只在鼠标悬停额度环时渲染，后台、低电量、温控或“减少动态效果”状态下自动停用。
-- 状态栏额度可切换“已用量 / 剩余量”口径，并可选择显示 5 小时、7 天或月额度、今日 token 和重置倒计时；5h/7d/月 进度色与主界面蓝紫双环一致。Team 账号的月额度窗口（如 43800 分钟）会正确归类并显示，不再提示未识别。
-- 状态栏用进度方向区分口径：已用为顺时针/左到右，剩余为逆时针/右到左，不额外占用文字空间。
-- 状态栏 Runtime 使用从原始 Logo 精确派生的单色模板，文字与图标按菜单栏实际深浅自动切换黑白；彩色品牌图标继续用于主窗口和浮窗。
-- 今日总 token 在状态栏中只显示垂直居中的总量数字，不增加 `T` 标签。
-- 今日总量使用系统菜单栏正文尺寸；5h/7d 标签与重置时间使用更易读、仍弱于主数值的动态辅助前景色。
-- 主界面顶部新增 `Codex | Claude Code` 全局开关，可手动切换所有面板的数据范围。
-- 支持 Claude Code 本机 transcript 用量统计、最近 7 日趋势、项目排行、工具/Skill TOP 和任务看板基础能力。
-- 汇总今日、近 7 天和累计 token 用量，并细分未缓存输入、命中缓存输入和输出。
-- 展示本月用量的 API 等效价值估算与进度。
-- 在顶部概览最左侧用“等级徽章 + 指挥半径轨道”展示滚动 28 天 AI 领导力：徽章固定在圆心，得分、近 28 天领导 Agent、近 28 天 AI 工时和峰值并发使用 2×2 指标矩阵；轨道节点仍按今日 Agent 动态变化。双环紧随其右并保持原尺寸，左上角明确标注“用量”。
-- 下方仪表盘支持今日任务、AI 领导力、用量趋势、项目排行和 Skill 使用视图。AI 领导力始终评估 Codex 与 Claude Code 的合计表现；详情顶部用完整徽章路径展示全部等级节点，分值直接标在进度条上，再以四个核心指标、四维能力、每日 AI 工时/Agent/峰值组合趋势和项目贡献解释得分。
-- 今日任务按事实源自适应组织：Codex 使用“最近活跃、待继续、定时、今日归档”，Claude Code 使用本机 task 的“进行中、待处理、计划中、已完成”；近期活动与归档都不会被包装成仍在执行或成功完成。
-- Codex 今日任务顶部按“模型 × 推理强度”展示本机实测散点图，并可在右上角切换今日（默认）、7 日均和 28 日均。横轴为所选窗口内完整调用耗时 P50、横线延伸到 P90，横轴上限为所有组合最大 P90 的 1.4 倍；纵轴为输出 tokens 除以完整调用耗时。今日气泡大小代表模型调用数，7/28 日气泡使用记录覆盖期内的日均调用数，避免周期长度放大气泡；它们都不是 Session、线程或工具调用数。样本会持久化到本机 Application Support，并从最近 28 天 rollout 回填，不记录 prompt、回复或路径。悬停气泡可查看总调用数、日均调用数、平均/P50/P90、有效吞吐、吞吐计算口径，以及 reasoning tokens 在全部输出中的数量和占比。该指标用于持续比较客观体感，不冒充 TTFT 或可见文本解码 TPS。
-- 任务卡片优先展示标题、工作区、事实时间和可信状态；可确定时显示 automation 下次运行时间，只有存在有效 Session Deep Link 的卡片才提供整卡点击、hover、手型和键盘焦点反馈。
-- Codex 用量趋势展示最近半年的每日 token 热力图和模型活动概览，概览包含当前范围内的用量最高模型、活跃日期数、活跃模型数和范围日均用量；Claude Code 暂不支持模型归因，保留原有近 7 日摘要。
-- 在 Codex 用量趋势下方展示按模型分色的时间序列面积图，默认显示最近 30 天，可切换最近 60/90/180 天；图中同时显示总用量虚线、近 7 日总量、日均和较前 7 日变化。默认显示 Top 8 模型并将其余模型合并为“其他模型”。纵轴可切换 Token 或 API 等效估算费用；模型没有独立价格时明确显示为按 GPT-5.5 价格折算的参考费用。粗略线程口径没有费用拆分时，费用模式会明确标记为不可用。
-- 展示最近 7 天与全部项目排行，包含 token、估算价值、线程数和最近活跃时间。
-- 展示工具调用 TOP 列表和 Skill 使用 TOP 列表，帮助判断本地 Codex 工作结构。
-- 以标准 macOS 窗口运行，主窗口默认保持紧凑布局，也可在 820–1280pt 范围内调整宽度；增加宽度不会改变卡片顺序和信息结构，并会恢复上次窗口尺寸。支持 Dock、系统窗口控制、最小化和关闭主窗口后继续后台运行，关闭主窗口会隐藏 Dock 图标并保留菜单栏图标。
-- 默认使用 `Command + U` 显示或隐藏主窗口，并可在设置中自定义；菜单栏 Runtime 菜单也可以快速打开主窗口、设置或退出。
-- 设置窗口支持中文/英文界面、自动/浅色/深色外观、状态栏内容与实时预览、主窗口置顶、关闭行为、系统状态和更新检查配置。
-- 默认自动检查 GitHub Release 新版本并接收 beta 版本，发现新版时提供匹配当前 Mac 架构的 DMG 下载入口；不会静默下载安装，自动检查可关闭。
-- 本地读取数据，不上传 usage、线程或账户数据到第三方服务。
+### 多端聚合、「全部」模式与一体化会员顶栏
+
+- **自动检测 +「全部」跨 Runtime 汇总模式**：默认通过 O(1) 本地路径探测自动识别本机已安装/使用的 Agent（Codex / Claude Code / Antigravity），也可在设置页自定义可见范围或一键恢复自动检测。可见 Runtime ≥ 2 个时，顶栏最左侧自动展示「全部」并默认进入，菜单栏图标、瓶颈额度与 Popover 顶部汇总条同步跟随。
+- **一体化会员等级幽灵按钮**：顶栏去除外托盘与内部套娃胶囊，每个 Runtime 以独立幽灵按钮承载「图标 + 名称 + 会员短标」，并按真实档位量级（而非字面词）映射 6 套固定材质色阶与轻量静态光学底纹——旗舰顶配（香槟金 + 菱星 + 仅激活态低频斜向流金扫光，如 Codex `PRO` / Claude `20X` / Antigravity `ULTRA`）、高阶倍增（紫晶，如 `PRO 100` / `5X` / `TEAM+`）、个人标准（钴蓝，如 `PLUS` / Claude `PRO` / Antigravity `PRO`）、团队/企业席位（方圆冷铂/铂青 + 建筑微标）、按量计费（青绿虚线 + 等宽 `API` / `PAYG`）与免费/未识别（素面雾灰）。支持 Codex 官方自动识别、Antigravity 配额结构推断，并可在顶栏**右键菜单**或**设置页**随时手动标定，同时联动「全部」模式下方三环卡片左上角标签；流金扫光仅在当前激活的旗舰按钮且主窗口聚焦、能耗正常时低频触发，未激活按钮零动效层以节省开销。
+- **并列多环、缓存命中率与跨端归并**：「全部」模式顶部保留左侧 AI 领导力，右侧上方并列展示 2–3 张等高独立配额环卡片（跨平台额度绝不相加或平均，点击整卡直达对应单端），下方汇总今日/近 7 天/累计 Token（内嵌缓存命中率百分比，悬停显示各 Runtime 贡献拆分），Tab 行右侧常驻本月估算总额；今日任务、项目排行（按规范路径跨端合并）、Skill TOP20、工具 TOP20 全部支持跨端归并；用量趋势面积图支持 `按模型 | 按 Runtime` 切换。
+
+### Google Antigravity 深度支持（macOS）
+
+- **官方多组配额读取**：通过隔离、带超时保护的本机 `agy usage --json` 读取多配额分组，默认主显 `Gemini Models` 的 5h / 7d 窗口，环下摘要卡展示第三方模型组（`Claude and GPT models`）最低剩余比例，支持悬停全量明细与点击切换主环检视；Workspace 无独立桶、仅周桶或未安装 `agy` 时优雅降级为本机统计，绝不伪造 `0%`。
+- **三目录去重本地数仓**：统一读取 `~/.gemini/antigravity`、`~/.gemini/antigravity-cli` 与 `~/.gemini/antigravity-ide` 的 `transcript.jsonl`（互斥输入/缓存口径并计入 `CHECKPOINT` 压缩调用）及只读 `conversation_summaries.db`，覆盖 180 天热力图、按模型分色面积图、精准工作区项目排行、工具与 Skill 统计、4 列只读任务看板，并完整汇入跨端 AI 领导力评估。
+
+### 首页推理脉搏条与「推理性能」多视角观测面板（4 卡诊断）
+
+- **首页常驻「今日推理脉搏条」（Inference Pulse）**：紧贴顶部概览下方，无需切 Tab 即可实时扫视当前模型的运行体感——包含状态徽章（推理正常 / 关注 / 高风险 / 拥堵 / 低思考档）、可切换的模型 × 强度下拉菜单、相对 28 日基线的**近期律动 EQ 频谱条**、流速 / P50 / 思考占比及掉缓存慢倍提醒；点击整条直接进入「推理性能」详情并锁定对应组合。
+- **独立「推理性能」Tab（4 卡竖向诊断）**：位于「用量趋势」之后，顶部统一提供 `今日`（默认）、`7 日均`、`28 日均` 切换与窗口调用摘要（「全部」模式诚实标注 `覆盖：仅含 Codex`；Claude Code 与 Antigravity 暂未记录完整调用耗时，显示诚实不支持说明），下方平铺 4 张诊断卡片：
+
+1. **推理耗时与流速**：按「模型 × 推理强度」展示本机实测散点图，横轴为完整调用耗时 P50 并以须线延伸至 P90（上限为最大 P90 的 1.4 倍），纵轴为输出 tokens ÷ 完整耗时，支持单一超高吞吐离群点的顶部断轴槽位；今日气泡面积表达调用数，7/28 日表达记录覆盖期内日均调用数（非 Session/工具调用数）。
+2. **思考 Token 占比**：按模型分组、推理强度升序展示横向双段堆叠条（深色为思考 token、浅色为可见输出），支持 `占比 %` 与 `次均 tok` 切换；悬停披露单次思考 P50/P90、思考触发率、可见交付吞吐与按模型标准输出单价估算的思考等效费用。
+3. **时段表现与降智监测**：锁定单一「模型 × 推理强度」组合，顶部提供一行状态结论条（正常 / 关注 / 高风险 / 低思考档 / 样本不足），上区展示本地时区 24h 时段分布（支持 `降智风险 / 流速 / P50` 切换并标注美区工作参考时段与低样本 `<15` 虚线），下区展示共享横轴的「流速 + 思考占比」双轨行为趋势（支持 `跨日 / 今日分小时` 切换，区分拥堵变慢与思考退化）。
+4. **上下文负载与缓存**：左侧按单次 `input_tokens` 分为 5 档（`<32K`、`32–64K`、`64–128K`、`128–200K`、`200K+`）观测 P50/P90 耗时或流速衰减及迷你分布环；右侧基于 `≥32K` 输入对比高命中（≥80%）、部分命中（20–80%）与掉缓存（<20%）的耗时放大倍率。
+
+> 所有推理样本仅保留去重聚合字段于本机 `~/Library/Application Support/codexU/inference-performance-v1.json` 及数仓，不保存 prompt、回复或路径，也不冒充 TTFT 或可见文本解码 TPS。
+
+### 分端羊毛进度与三端共享定价
+
+- **分 Runtime 专属订阅档位与平滑对数刻度**：单端概览在 Token 三卡下方展示本月 API 等效价值与回本进度，针对不同工具采用专属刻度——Codex（`Plus $20` / `Pro 100` / `Pro 200` / `Pro 500`）、Claude Code（`Pro $20` / `Max $100` / `Ultra $200`）、Antigravity（`AI Pro $20` / `Ultra 5× $100` / `Ultra 20× $200`）；使用统一平滑对数标尺（`log1p`）与动态参考上限（`$10K` 起按档自动上扩），避免低档挤成一团或高消耗顶满。
+- **月末节奏预计与 API 按量模式**：悬停主金额可查看自然月累计、月末预计（月初前两日自动用近 30 天节奏平滑）、近 30 天累计及四项 Token 构成；识别到明确的按量计费账号（如 Codex `apiKey` / Bedrock / GCP / `usage_based`）时自动切换为「本月 API 估算」，不再误导为订阅回本。
+- **最新三端共享价目表**：macOS 与 Windows 共享 `Resources/model-pricing.json`（详情见 [docs/MODEL_PRICING.md](docs/MODEL_PRICING.md)），覆盖 GPT-6.3/6.2/6.1/6/5.6（含 >272K 长上下文与 Fast/Ultrafast/Batch 倍率）、Claude Fable 5.2 / Opus 5.5 / Sonnet 5.5 / Haiku 5.5（含 5m/1h 缓存写入独立计费与 Fast 倍率）与 Gemini 4 Carbon/Argon/Neon/Helium/Hydrogen；无专属条目时以 `≈` 显式标注参考估算。
+
+### UI 主题集成：12 套 Liquid Glass 配色图库与「Codex 阅读样式」书笺画廊
+
+- **12 套内置受控配色与 Metal 悬浮艺术画卷**：内置 **默认、青花瓷、故宫红墙、千里江山、敦煌飞天、蒙特雷曙霞、徽墨宣纸、银杏鎏金、绯樱晴岚、极光冰川、星穹靛金、暮海珊瑚** 12 套配色方案；主窗口标题栏右侧新增 **🎨 配色图库快捷入口**一键打开画廊，每张主题卡携带专属 Metal GPU 实时艺术底画（12 种 `artworkMotif`），悬停时丝滑流动，严格遵守窗口聚焦、未遮挡、低电量与减少动态效果门禁；社区配色经仓库审核、许可证校验与 CI 渲染验证后随包内置。
+- **AI Reader 双端启动器与共享「阅读样式」画廊（macOS）**：在主窗口标题栏提供统一的 `Reader` 快捷浮窗（双状态点一眼呈现 Codex 与 Antigravity 独立客户端状态，不含 Antigravity IDE）、菜单栏浮窗提供单行紧凑双端快捷条，并提供独立 3 列「画意书笺卡」画廊窗口——桥接本机已安装的 `@easyuseai/codex-md-reader`（`~/Applications/Codex Reader/reader` 或全局 `cmr`，`≥ v0.3.0` 解锁 Antigravity），支持浅/深色样张预览、单卡详览、阅读模式下 2 秒内双端同步热切换主题，以及旧版 `v0.2.x` 诚实升级引导；原生模式 ↔ 阅读模式按目标客户端独立确认并优雅退出，绝不静默强杀或静默安装外部组件。
+
+### 额度、菜单栏、趋势、任务与原生体验
+
+- **精准额度与重置次数**：按协议实际窗口时长识别 Codex 5 小时、7 天与月额度（如 Team 43800 分钟），自适应单环/双环布局；返回可用额度重置次数时在环下展示总数并悬停披露全部到期明细；Claude Code 支持本机 transcript 统计与可选 active `statusLine` 快照。
+- **状态栏三档透明显示**：提供简约、经典、丰富三档密度，支持已用量/剩余量方向切换（顺时针/左到右为已用，逆时针/右到左为剩余）、5h/7d/月与今日总 token 组合、精确单色模板图标自动适配菜单栏深浅；环形粒子动效按前后台焦点、省电悬停、低电量、温控与“减少动态效果”自动启停。
+- **用量趋势、项目排行与 Skill/工具 TOP**：支持 180 天每日热力图、Top 8 + 其他模型分色面积图（30/60/90/180 天、Token / 费用双口径、总用量虚线）、近 7 天与全部项目排行，以及工具调用与 Skill 加载 TOP20。
+- **今日任务双视角看板（状态 / 项目）**：支持在 **「按状态分列」**（Codex：最近活跃/待继续/定时/今日归档；Claude Code：进行中/待处理/计划中/已完成；Antigravity：运行中/待继续/定时/今日归档）与 **「按项目分组」**（3 列项目卡片视图，定时任务固定于最右列首行）之间一键切换，仅存在有效 Session Deep Link 的卡片呈现可点击交互。
+- **原生窗口、快捷键与可视化更新提醒**：支持 820pt 起自由拉宽及 macOS 原生全屏、关闭主窗口后后台保留菜单栏图标、默认 `Command + U` 全局唤起（支持自定义与独占冲突检测）；GitHub Release 检测到新版本时弹出原生 Liquid Glass 更新说明窗口（结构化展示更新日志，支持一键下载匹配架构 DMG、24 小时稍后提醒或跳过该版本），绝不静默下载安装。
 
 ## 快捷键和操作
 
-- `Command + U`：默认用于显示或隐藏主窗口，可在设置中自定义；如果窗口已最小化，会恢复并唤到前台。
-- 自定义组合至少需要两个修饰键，并包含 Command 或 Control；已知的高风险系统快捷键和辅助功能快捷键不可使用。
-- 录制快捷键时按退格键可清空、按 Esc 可取消；之后可恢复默认值或重新录制。
-- 应用会检测其他应用的独占快捷键注册冲突；macOS 不提供非独占注册的完整查询能力，如仍与其他应用冲突，请改用其他组合。
-- 菜单栏仪表图标：点击后打开 Runtime 菜单；点击 Codex 或 Claude Code 卡片会打开主界面并切到对应 Runtime。
-- 菜单栏 Runtime 菜单：展示 Codex / Claude Code 快速状态，并提供打开主窗口、打开设置和退出。
-- 设置窗口：配置语言、外观、状态栏展示模式/额度口径/可见指标、主窗口置顶及关闭行为，并在系统区控制自动检查、查看状态或手动检查 GitHub Release 更新。
-- 主窗口顶部刷新按钮：立即刷新额度、token 统计、趋势图和任务看板。
-- 系统红黄绿窗口按钮：关闭、最小化或缩放主窗口；关闭后可通过菜单栏图标或快捷键唤回，退出请使用菜单栏 Runtime 菜单或 App 菜单。
+- `Command + U`：默认显示或隐藏主窗口，可在设置中自定义（需至少两个修饰键且包含 Command 或 Control，自动拦截高风险系统快捷键与独占冲突；录制时按退格清空、按 Esc 取消）。
+- 顶栏 Runtime 一体化幽灵按钮：**左键**在「全部 / Codex / Claude Code / Antigravity」间切换；**悬停**查看完整会员档位与数据来源；**右键**直接切换「自动检测」或手动指定该端会员等级。
+- 顶栏 `Reader` 按钮与 `🎨` 配色按钮：前者打开双端迷你画卷浮窗，一键启动/唤起 Codex 或 Antigravity 独立客户端、同步热切换共享阅读主题并直达「阅读样式」画廊；后者一键打开 12 套内置 Liquid Glass 配色图库。
+- 菜单栏仪表图标：打开 Runtime 浮窗，查看顶部「全部汇总」条及各端额度/今日 Token 卡片，点击卡片直接打开主窗口并定位至对应视图，或快速打开设置与退出。
+- 主窗口顶部刷新 / 设置按钮：手动刷新全量通道，或在设置中配置语言、外观、配色图库、桌面端与共享阅读样式（Codex / Antigravity 默认启动方式）、可见 Runtime、各端会员等级标定、统计时区、状态栏预览、本地数仓维护及更新检查。
+- 系统红黄绿窗口按钮：关闭、最小化或进入原生全屏（`⌃⌘F`）；关闭主窗口后可通过菜单栏图标或快捷键唤回，退出请使用菜单栏浮窗或 App 菜单。
 
 ## 首次安装：隐私与安全
 
@@ -90,7 +113,7 @@ codexU 目前通过 GitHub Release 的 DMG 安装包分发，不经过 Mac App S
 
 也可以在 Finder 中右键点击 `codexU.app`，选择 **打开**，再确认系统安全提示。
 
-codexU 需要读取本机 `~/.codex/` 下的 Codex 数据；如果启用 Claude Code 统计，还会读取 `~/.claude/` 下的本机 transcript、任务和状态缓存。如果 macOS 弹出文件或文件夹访问授权，请允许访问，否则小组件无法读取本机 usage、线程和自动化任务信息。
+codexU 需要读取本机 `~/.codex/` 下的 Codex 数据；如果启用 Claude Code 或 Antigravity 统计，还会读取 `~/.claude/` 或 `~/.gemini/antigravity*` 下的本机 transcript、会话状态与缓存。如果 macOS 弹出文件或文件夹访问授权，请允许访问，否则小组件无法读取本机 usage、线程和自动化任务信息。
 
 ## 安装
 
@@ -126,10 +149,10 @@ codexU 需要读取本机 `~/.codex/` 下的 Codex 数据；如果启用 Claude 
 ### macOS
 
 - macOS 13 或更新版本。
-- 本机已安装 Codex。
-- 已登录 Codex 账户，额度信息才会显示。
-- Codex 至少使用过一次，以便生成 `~/.codex/state_5.sqlite`。
-- Claude Code 统计为可选能力；历史 token 来自 `~/.claude/projects/**/*.jsonl`，额度需要本地 statusLine snapshot cache。
+- 本机至少安装或使用过 Codex、Claude Code、Google Antigravity 之一（默认自动检测；使用 Codex 额度需登录 Codex 账户并至少运行一次以生成 `~/.codex/state_5.sqlite`）。
+- Claude Code 统计为可选能力：历史 token 来自 `~/.claude/projects/**/*.jsonl`，额度需要本地 `statusLine` snapshot cache。
+- Google Antigravity 统计为可选能力（macOS）：历史 token 与任务来自 `~/.gemini/antigravity*` 本机 transcript 与只读 `conversation_summaries.db`，官方 5h/7d 额度通过本机 `agy` CLI（`agy usage --json`）读取，未安装 `agy` 时仍可显示本机统计。
+- 「AI 阅读样式」为可选能力（macOS）：需本机预先安装 `@easyuseai/codex-md-reader`（`~/Applications/Codex Reader/reader` 或全局 `cmr`；支持 Antigravity 独立客户端需 `≥ 0.3.0`，不含 Antigravity IDE）。
 - 从源码构建时需要 Xcode Command Line Tools。
 
 ### Windows
@@ -189,40 +212,39 @@ Developer ID 签名和 Apple notarization 流程见 [DISTRIBUTION.md](DISTRIBUTI
 
 ## 数据来源
 
-- 可执行程序：按应用标识定位 ChatGPT/Codex，兼容新版内嵌 `codex-cli/CodexCLI.app`、`codex-cli/bin/codex`、旧版内嵌程序和常规 CLI 安装路径。macOS 保留这些路径的既有选择顺序，仅在它们都不可用时补查 `~/.local/bin/codex`。
-- 账户与额度：`codex app-server` 的 `account/read`、`account/rateLimits/read`、`account/usage/read`。
-- 本机 token 总量：`~/.codex/state_5.sqlite`。
-- 精细 token 拆分：`~/.codex/sessions/**/rollout-*.jsonl{,.zst}` 和 `~/.codex/archived_sessions/*.jsonl{,.zst}` 中的 `token_count` 事件。
-- 今日任务看板：本机 SQLite 中未归档和今日归档的 Codex 线程；两小时活动窗口只表达“最近活跃”，归档只表达记录归档，不代表运行或成功。
-- 实测推理表现：从最近 28 天本机 Codex rollout 中识别带 `model`、`reasoning_effort` 和增量输出 token 的完整模型调用，排除低于 100ms 的时间戳噪声后，按模型与推理强度聚合今日、7 日、28 日的 P50、P90、平均调用耗时和有效吞吐。去重样本有界保存在 `~/Library/Application Support/codexU/inference-performance-v1.json`，即使原 rollout 后续移出线程列表也可继续进入滚动窗口；不保存 prompt、回复或路径，也不把该口径标为 TTFT 或可见文本解码 TPS。
-- 用量趋势和项目排行：本机 session `token_count` 事件聚合；模型曲线优先按同一 session 中、位于 token 事件之前最近的 `turn_context.model` 归因。该 turn context 未记录模型时不会沿用上一轮，而是回退到线程模型。缺失精细事件时，日归因整体回退到线程更新时间的粗略口径；模型面积图在 Codex runtime 中按 Top 8 + 其他模型展示，并叠加全局总用量虚线，费用口径始终是本地 API 等效估算。Claude Code 暂不提供模型归因或模型面积图。
-- 工具和 Skill 使用：本机 session 事件中的工具调用与 Skill 加载记录。
-- 定时任务：`~/.codex/automations/**/automation.toml` 中启用的 automation 元数据；周期、时区和时间足够明确时在本机计算下次运行，规则不完整时不猜测。
-- AI 领导力：Codex 只读取本机线程关系与 `task_started` / `task_complete` 结构事件；Claude Code 只读取 `turn_duration` 与 Subagent 生命周期。ScoreModel v1.3 只让事实或可推导区间进入管理半径、劳动力杠杆、编排能力、自主运行四维得分，估算区间不计分；证据可信度独立展示，不乘入得分。
-- Claude Code 历史 token：`~/.claude/projects/**/*.jsonl` 中 assistant message 的 `message.usage` 字段。
-- Claude Code 工具、Skill 和任务：transcript 中的 `tool_use.name` / 显式 Skill attribution，以及 `~/.claude/tasks/**/*.json`；Skill 路径缺失时按 Claude Code 的个人、项目、嵌套、插件和旧版 command 路径在当前文件系统中回退推断，无法确认时显示“当前未定位”。
-- Claude Code active 额度：可选读取 `~/Library/Caches/codexU/claude-code/statusline-snapshot.json`；缺失时 5 小时/7 日额度显示为 `--`。
-- 更新检测：默认访问 GitHub Releases API，读取 `shanggqm/codexU` 的公开 release 元数据，并把检查结果缓存到 `~/Library/Caches/codexU/update-check.json`。
+- **Codex 账户与额度**：按应用标识定位 ChatGPT/Codex（兼容新版内嵌 `codex-cli/CodexCLI.app`、`codex-cli/bin/codex`、旧版内嵌路径、标准 CLI 路径及 `~/.local/bin/codex` 回退），通过 `codex app-server` 的 `account/read`、`account/rateLimits/read`、`account/usage/read` 读取账户档位、滚动窗口与重置次数。
+- **Codex 本机用量、任务与定时**：`~/.codex/state_5.sqlite`、`~/.codex/sessions/**/rollout-*.jsonl{,.zst}` 与 `~/.codex/archived_sessions/*.jsonl{,.zst}` 中的 `token_count` / 工具 / Skill 事件，以及 `~/.codex/automations/**/automation.toml`。
+- **Claude Code 本机统计与可选额度**：`~/.claude/projects/**/*.jsonl` 中的 `message.usage`（区分 5m / 1h 缓存写入、`speed` 与 `service_tier`）与 `tool_use.name` / 显式 Skill attribution、`~/.claude/tasks/**/*.json`，以及可选 `~/Library/Caches/codexU/claude-code/statusline-snapshot.json`。不读取 Keychain 或 OAuth 凭据。
+- **Google Antigravity 官方额度与本机统计**：隔离调用公开 CLI `agy usage --json` 读取多组 5h/7d 配额；增量扫描 `~/.gemini/antigravity`、`~/.gemini/antigravity-cli`、`~/.gemini/antigravity-ide` 的 `transcript.jsonl`（按 `conversation_id` 去重，互斥输入/缓存口径）与只读 `conversation_summaries.db`（工作区 URI、会话状态与主/子 Agent 关系，不读取 `preview` 或正文）。
+- **推理性能 4 视角诊断**：从最近 28 天本机 Codex rollout 中识别完整模型调用，有界去重持久化至 `~/Library/Application Support/codexU/inference-performance-v1.json` 与本地数仓，支撑耗时与流速、思考占比、24h 时段与降智监测及上下文负载与缓存分析；不保存 prompt、回复或路径。
+- **AI 领导力**：Codex 读取本机线程关系与 `task_started` / `task_complete` 结构事件，Claude Code 读取 `turn_duration` 与 Subagent 生命周期，Antigravity 读取主会话与 Subagent 推导区间；ScoreModel v1.3 只让事实或可推导区间计分，证据可信度独立展示。
+- **羊毛进度与共享定价**：基于 `Resources/model-pricing.json`（详情见 [docs/MODEL_PRICING.md](docs/MODEL_PRICING.md)）对本机记录做 API 等效价值估算，不代表官方账单。
+- **AI 阅读样式（可选）**：只读读取本机 `~/Applications/Codex Reader/` 或全局 `cmr` 的主题元数据与自带 WebP 画卷，切换阅读模式时按目标客户端桥接本机 `reader` / `cmr` 命令（Codex 与 Antigravity 独立客户端共享主题变量）。
+- **更新检测**：默认访问 GitHub Releases API 读取 `shanggqm/codexU` 公开 release 元数据，并缓存于 `~/Library/Caches/codexU/update-check.json`。
 
-当前 Codex 额度 API 暴露的是滚动窗口百分比和重置时间，不暴露绝对配额数量；Claude Code 首版只读取本地历史记录和可选 active snapshot，不代表 Claude.ai 官方账单。更完整的数据口径和回退策略见 [RESEARCH.md](RESEARCH.md)。
+更完整的数据口径、隐私边界和回退策略见 [RESEARCH.md](RESEARCH.md) 与 [SECURITY.md](SECURITY.md)。
 
 ## 常见问题
 
-### codexU 是官方 OpenAI 产品吗？
+### codexU 是官方 OpenAI / Anthropic / Google 产品吗？
 
-不是。codexU 是一个非官方的本地 macOS 工具，用于读取本机 Codex app-server 和本机 `~/.codex/` 数据。
+不是。codexU 是一个非官方的本地开源工具，仅在本机读取各 CLI / 桌面端公开协议与本地结构化日志。
 
-### codexU 会上传我的 Codex 线程或 usage 数据吗？
+### codexU 会上传我的线程、代码、凭据或 usage 数据吗？
 
-不会。codexU 只在本机读取 Codex 账户额度、本机 SQLite usage 和 automation 元数据，不把这些数据上传到第三方服务。自动更新检测只请求 GitHub Release 的公开版本元数据，不携带本机 usage、线程、路径、日志或账户数据。
+不会。codexU 全程本地优先，不读取 OAuth 凭据或 Keychain 密钥，不保存 prompt / 回复正文 / 工具参数，也不向任何第三方服务上传 usage、线程、路径、日志或账户数据。自动更新检测仅请求 GitHub Release 公开元数据。
 
 ### 为什么显示的是剩余百分比，而不是绝对额度？
 
-当前 Codex 本地 API 暴露的是滚动窗口已用百分比和重置时间，不暴露绝对额度数量，所以 codexU 展示的是 5 小时和 7 天窗口的剩余百分比。
+当前 Codex 与 Antigravity 官方本地接口暴露的是滚动窗口比例和重置时间，不暴露绝对配额数量，因此 codexU 展示各窗口的剩余/已用百分比。
+
+### 为什么 Claude Code 和 Antigravity 顶栏没有自动显示精确会员等级？
+
+Codex 的 `account/read` 会直接返回官方 `planType`，因此可以自动识别；Claude Code 的 `claude auth status` 不会暴露具体订阅档名（codexU 严守隐私红线，不读取 OAuth 凭据或 Keychain），Antigravity 的 `agy usage --json` 目前仅返回配额桶结构而不含套餐名称。你可以在顶栏**右键点击**对应按钮，或在 **设置 → Runtime → 会员等级标定** 中一键指定自己的真实档位。
 
 ### 为什么打开后部分统计仍在补全？
 
-首页启动时会优先恢复紧凑快照 `home-snapshot-v2.json`（单文件 ≤ 256 KiB，不含正文与原始路径），额度和任务独立并行刷新。跨日首次打开时，会先立即可见昨日基线下的历史趋势、7 天/月度/累计用量与 7 天/28 天 AI 领导力，并诚实标注“截至上次同步 · 正在同步今日”，今日卡片与今日推理/领导力不展示虚假 0 或昨日今日值；随后立即只扫描当日活跃会话完成热点增量收敛。长期历史统一沉淀到本地增量数仓 `~/Library/Application Support/codexU/warehouse/v1/<root>/mart.sqlite`（单写者、15 分钟 UTC 聚合桶 + 35 天滚动明细、128 MiB 硬上限，支持 `.jsonl` 与 `.jsonl.zst` 压缩会话），静默期零写入，切时区与费率变更零重解析；缺失或损坏文件会保留历史并标注缺口。设置页提供手动重建数仓，并在新数仓收敛后可手动清理旧版 `usage-index/v1` 缓存。
+首页启动时会优先恢复紧凑快照 `home-snapshot-v2.json`（单文件 ≤ 256 KiB，不含正文与原始路径），额度和任务独立并行刷新。跨日首次打开时，会先立即可见昨日基线下的历史趋势、7 天/月度/累计用量与 7 天/28 天 AI 领导力，并诚实标注“截至上次同步 · 正在同步今日”，今日卡片与今日推理/领导力不展示虚假 0 或昨日值；随后立即只扫描当日活跃会话完成热点增量收敛。长期历史统一沉淀到本地增量数仓 `~/Library/Application Support/codexU/warehouse/v1/<root>/mart.sqlite`（单写者、15 分钟 UTC 聚合桶 + 35 天滚动明细、128 MiB 硬上限，支持 `.jsonl` 与 `.jsonl.zst` 压缩会话），静默期零写入，切时区与费率变更零重解析；设置页提供手动重建数仓与清理旧版 `usage-index/v1` 缓存入口。
 
 ### 支持 Intel Mac 吗？
 

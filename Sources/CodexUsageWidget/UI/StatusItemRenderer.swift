@@ -116,7 +116,7 @@ struct StatusItemRenderer {
     }
 
     private func drawClassic(_ presentation: StatusItemPresentation, tokens: ResolvedVisualTokens) {
-        drawRuntimeLogo(presentation.runtime, in: NSRect(x: 2, y: 2, width: 18, height: 18))
+        drawRuntimeLogo(presentation.viewScope, in: NSRect(x: 2, y: 2, width: 18, height: 18))
         var x = StatusItemLayoutMetrics.leadingContentWidth
 
         if presentation.showsNoActiveQuota {
@@ -150,7 +150,7 @@ struct StatusItemRenderer {
     }
 
     private func drawRich(_ presentation: StatusItemPresentation, tokens: ResolvedVisualTokens) {
-        drawRuntimeLogo(presentation.runtime, in: NSRect(x: 2, y: 2, width: 18, height: 18))
+        drawRuntimeLogo(presentation.viewScope, in: NSRect(x: 2, y: 2, width: 18, height: 18))
         let quotaMetrics = presentation.quotaMetrics
 
         if presentation.showsNoActiveQuota {
@@ -530,14 +530,21 @@ struct StatusItemRenderer {
         )
     }
 
-    private func drawRuntimeLogo(_ scope: RuntimeScope, in rect: NSRect) {
+    private func drawRuntimeLogo(_ scope: RuntimeViewScope, in rect: NSRect) {
         if let template = runtimeTemplate(for: scope) {
             tintedImage(template, color: primaryTextColor, size: rect.size)
                 .draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
             return
         }
+        let fallbackGlyph: String
+        switch scope {
+        case .all: fallbackGlyph = "Σ"
+        case .codex: fallbackGlyph = "C"
+        case .claudeCode: fallbackGlyph = "A"
+        case .antigravity: fallbackGlyph = "G"
+        }
         drawText(
-            scope == .codex ? "C" : "A",
+            fallbackGlyph,
             in: rect,
             font: .systemFont(ofSize: max(6, rect.height * 0.64), weight: .bold),
             color: primaryTextColor,
@@ -545,31 +552,57 @@ struct StatusItemRenderer {
         )
     }
 
-    // Loaded template PNGs are immutable once decoded; cache them so each icon
-    // repaint reuses the decoded bitmap instead of re-reading and re-decoding
-    // the file from disk. Accessed on the main thread only (via updateStatusItem).
+    // Loaded template PNGs / symbol templates are immutable once decoded; cache them so each icon
+    // repaint reuses the decoded bitmap instead of re-reading from disk. Bounded to <= 4 fixed keys.
+    // Accessed on the main thread only (via updateStatusItem).
     private static var templateCache: [String: NSImage] = [:]
 
-    private func runtimeTemplate(for scope: RuntimeScope) -> NSImage? {
+    private func runtimeTemplate(for scope: RuntimeViewScope) -> NSImage? {
+        if scope == .all {
+            let key = "all-runtimes-template"
+            if let cached = Self.templateCache[key] {
+                return cached
+            }
+            let configuration = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+            if let symbol = NSImage(systemSymbolName: "square.grid.2x2.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(configuration) {
+                Self.templateCache[key] = symbol
+                return symbol
+            }
+            return nil
+        }
+
         let resourceName: String
         switch scope {
+        case .all:
+            return nil
         case .codex:
             resourceName = "codex-template"
         case .claudeCode:
             resourceName = "claudecode-template"
+        case .antigravity:
+            resourceName = "antigravity-template"
         }
         if let cached = Self.templateCache[resourceName] {
             return cached
         }
         if let url = Bundle.main.url(forResource: resourceName, withExtension: "png"),
-           let image = NSImage(contentsOf: url) {
+           let image = codexULoadDownsampledImage(from: url, maxPixelSize: 64) {
             Self.templateCache[resourceName] = image
             return image
         }
 
-        let fallbackName = scope == .codex
-            ? "apple.terminal.fill"
-            : "curlybraces.square.fill"
+        let fallbackName: String
+        switch scope {
+        case .all:
+            fallbackName = "square.grid.2x2.fill"
+        case .codex:
+            fallbackName = "apple.terminal.fill"
+        case .claudeCode:
+            fallbackName = "curlybraces.square.fill"
+        case .antigravity:
+            fallbackName = "sparkle"
+        }
         let configuration = NSImage.SymbolConfiguration(pointSize: 18, weight: .medium)
         return NSImage(systemSymbolName: fallbackName, accessibilityDescription: nil)?
             .withSymbolConfiguration(configuration)

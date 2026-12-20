@@ -35,6 +35,11 @@ struct UsageLargeJSONProjection: Codable, Equatable {
                 paths.insert("payload.info."+container+"."+key)
             }
         }
+        for container in ["usage","thread_token_usage"] {
+            for key in ["input_tokens","cached_input_tokens","cache_write_input_tokens","output_tokens","reasoning_output_tokens","total_tokens"] {
+                paths.insert("payload."+container+"."+key)
+            }
+        }
         return paths
     }()
 
@@ -189,7 +194,7 @@ struct UsageLargeJSONProjection: Codable, Equatable {
         let rootType=string("type"),payloadType=string("payload.type")
         // Large call arguments can contain skill loads; they cannot be silently discarded.
         guard payloadType != "function_call",payloadType != "custom_tool_call" else { return nil }
-        guard ["response_item","event_msg","turn_context","session_meta","compacted"].contains(rootType ?? "") else { return nil }
+        guard ["response_item","event_msg","turn_context","session_meta","compacted","token_usage_record"].contains(rootType ?? "") else { return nil }
         func object(prefix:String)->String {
             var fields:[String]=[]
             let children=Set(values.keys.filter{$0.hasPrefix(prefix)}.map { String($0.dropFirst(prefix.count).split(separator:".")[0]) })

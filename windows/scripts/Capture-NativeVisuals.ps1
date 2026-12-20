@@ -14,7 +14,13 @@ param(
     'codexu.dunhuang-apsara',
     'codexu.forbidden-city-red',
     'codexu.orchid-dawn',
-    'codexu.thousand-li-landscape'
+    'codexu.thousand-li-landscape',
+    'codexu.ink-wash',
+    'codexu.gilded-ginkgo',
+    'codexu.sakura-mist',
+    'codexu.arctic-aurora',
+    'codexu.celestial-indigo',
+    'codexu.sunset-coral'
   )]
   [string[]] $Palette = @(),
   [Alias('Surface')]

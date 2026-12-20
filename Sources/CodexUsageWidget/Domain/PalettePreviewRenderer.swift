@@ -67,7 +67,7 @@ private struct PalettePreviewCanvas: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text(tokens.identity.paletteID == PaletteCatalog.defaultPaletteID ? "Default" : "青花瓷")
                     .font(.system(size: 16, weight: .semibold))
-                QuotaValueProgressBar(currentValue: 5_300, maxValue: 46_500)
+                QuotaValueProgressBar(currentValue: 1_900, maxValue: 10_000)
                     .frame(width: 150, height: 18)
                 HStack(spacing: 5) {
                     ForEach(Array(tokens.data.series.enumerated()), id: \.offset) { _, color in
