@@ -98,9 +98,19 @@ final class WarehouseChangeDetector {
         mode: WarehouseDetectionMode
     ) throws -> WarehouseDetectionResult {
         var next = previous
+        let nowMs = Int64(context.now.timeIntervalSince1970 * 1000)
         let todayStartSec = Int64(context.statistics.startOfDay(for: context.now).timeIntervalSince1970)
         let hotThresholdSec = todayStartSec - 3600
         let hotThresholdMs = hotThresholdSec * 1000
+        let hasExpiredCodexBackoff = knownCursors.values.contains {
+            $0.runtime == "codex" && $0.status == "corrupt_backoff" && $0.retryAfterMs <= nowMs
+        }
+        let hasExpiredClaudeBackoff = knownCursors.values.contains {
+            $0.runtime == "claude-code" && $0.status == "corrupt_backoff" && $0.retryAfterMs <= nowMs
+        }
+        let hasExpiredAgyBackoff = knownCursors.values.contains {
+            $0.runtime == "antigravity" && $0.status == "corrupt_backoff" && $0.retryAfterMs <= nowMs
+        }
 
         let codexDB = Self.resolveCodexStateDB(home: context.homeDirectory)
         var codexRows: [DiscoveredSourceMeta] = []
@@ -114,6 +124,7 @@ final class WarehouseChangeDetector {
             let shouldScan = (mode != .diffIfStatChanged)
                 || (dbStamp != previous.codexDBStamp)
                 || knownCursors.isEmpty
+                || hasExpiredCodexBackoff
 
             if shouldScan {
                 let minSec: Int64? = (mode == .hotTodayOnly) ? hotThresholdSec : nil
@@ -135,11 +146,12 @@ final class WarehouseChangeDetector {
 
         let claudeRoot = context.homeDirectory.appendingPathComponent(".claude/projects")
         let claudeRootExists = SymlinkSafeFileSystem.statDirectory(atPath: claudeRoot.path) != nil
-        let claudeStamp = computeClaudeDirStamp(root: claudeRoot)
+        let claudeRootHasEntry = !claudeRootExists && SymlinkSafeFileSystem.entryExistsOrIsSymlink(atPath: claudeRoot.path)
+        let claudeStamp = computeClaudeDirStamp(root: claudeRoot, hasInaccessibleEntry: claudeRootHasEntry)
         var claudeRows: [DiscoveredSourceMeta] = []
         var ranFullClaudeScan = false
-        var claudeScanComplete = true
-        if mode != .diffIfStatChanged || claudeStamp != previous.claudeDirStamp || (knownCursors.isEmpty && claudeRootExists) {
+        var claudeScanComplete = !claudeRootHasEntry
+        if mode != .diffIfStatChanged || claudeStamp != previous.claudeDirStamp || (knownCursors.isEmpty && claudeRootExists) || hasExpiredClaudeBackoff {
             if claudeRootExists {
                 let claudeRes = try discoverClaudeSources(root: claudeRoot)
                 claudeRows = claudeRes.rows
@@ -158,25 +170,33 @@ final class WarehouseChangeDetector {
         }
 
         let agyRoots = AntigravitySourceRoots.existingRoots(home: context.homeDirectory)
-        let agyStamp = computeAntigravityStamp(roots: agyRoots)
+        let hasAgyEntry = AntigravitySourceRoots.hasAnyConfiguredRootEntry(home: context.homeDirectory)
+        let agyStamp = computeAntigravityStamp(roots: agyRoots, hasConfiguredEntry: hasAgyEntry)
         var agyRows: [DiscoveredSourceMeta] = []
         var ranFullAgyScan = false
-        var agyScanComplete = true
+        var agyScanComplete = !(agyRoots.isEmpty && hasAgyEntry)
         let hasKnownAgy = knownCursors.values.contains { $0.runtime == "antigravity" }
-        if mode != .diffIfStatChanged || agyStamp != previous.antigravityStamp || (knownCursors.isEmpty && !agyRoots.isEmpty) || (hasKnownAgy && agyRoots.isEmpty) {
-            let agyHotMs: Int64? = (mode == .hotTodayOnly) ? hotThresholdMs : nil
-            let agyRes = discoverAntigravitySources(roots: agyRoots, hotThresholdMs: agyHotMs)
-            agyRows = agyRes.rows
-            agyScanComplete = agyRes.complete
-            for row in agyRows {
-                locatorByKey["\(row.runtime):\(row.logicalID)"] = row
-                if !row.projectPath.isEmpty {
-                    projectPaths[row.projectKey] = row.projectPath
+        if mode != .diffIfStatChanged
+            || agyStamp != previous.antigravityStamp
+            || (knownCursors.isEmpty && !agyRoots.isEmpty)
+            || (hasKnownAgy && agyRoots.isEmpty)
+            || hasExpiredAgyBackoff
+        {
+            if !(agyRoots.isEmpty && hasAgyEntry) {
+                let agyHotMs: Int64? = (mode == .hotTodayOnly) ? hotThresholdMs : nil
+                let agyRes = discoverAntigravitySources(roots: agyRoots, hotThresholdMs: agyHotMs)
+                agyRows = agyRes.rows
+                agyScanComplete = agyRes.complete
+                for row in agyRows {
+                    locatorByKey["\(row.runtime):\(row.logicalID)"] = row
+                    if !row.projectPath.isEmpty {
+                        projectPaths[row.projectKey] = row.projectPath
+                    }
                 }
-            }
-            if agyScanComplete {
-                next.antigravityStamp = agyStamp
-                ranFullAgyScan = (agyHotMs == nil)
+                if agyScanComplete {
+                    next.antigravityStamp = agyStamp
+                    ranFullAgyScan = (agyHotMs == nil)
+                }
             }
         }
 
@@ -201,8 +221,10 @@ final class WarehouseChangeDetector {
             let metaChanged = meta.threadModel != existing.threadModel
                 || meta.projectKey != existing.projectKey
                 || meta.sourceKind != existing.sourceKind
+            let backoffExpired = existing.status == "corrupt_backoff" && existing.retryAfterMs <= nowMs
             if existing.needsRebuild
                 || existing.status == "pending"
+                || backoffExpired
                 || meta.updatedAtMs != existing.sourceUpdatedMs
                 || fileChanged
                 || metaChanged
@@ -232,7 +254,8 @@ final class WarehouseChangeDetector {
 
         candidates.sort { $0.updatedAtMs > $1.updatedAtMs }
         let hot = candidates.filter { $0.updatedAtMs >= hotThresholdMs }
-        let backfill = candidates.filter { $0.updatedAtMs < hotThresholdMs }
+        let rawBackfill = candidates.filter { $0.updatedAtMs < hotThresholdMs }
+        let backfill = Self.interleaveBackfillByRuntime(rawBackfill)
         let changed = !candidates.isEmpty || !disappeared.isEmpty || next != previous
         let scanComplete = codexScanComplete && claudeScanComplete && agyScanComplete
 
@@ -246,6 +269,57 @@ final class WarehouseChangeDetector {
             projectPathByKey: projectPaths,
             locatorByKey: locatorByKey
         )
+    }
+
+    /// Fair cross-runtime interleaving for cold/large backfill queues:
+    /// Round-robins the newest `seedPerRuntime` sources from each runtime first so Codex, Claude Code,
+    /// and Antigravity all surface recent stats within seconds even when one runtime has thousands of files,
+    /// then drains remaining historical sources reverse-chronologically.
+    static func interleaveBackfillByRuntime(
+        _ sortedDescending: [DiscoveredSourceMeta],
+        seedPerRuntime: Int = 24
+    ) -> [DiscoveredSourceMeta] {
+        guard sortedDescending.count > 1, seedPerRuntime > 0 else { return sortedDescending }
+        let preferredOrder = ["codex", "claude-code", "antigravity"]
+        var buckets: [String: [DiscoveredSourceMeta]] = [:]
+        var extraRuntimes: [String] = []
+        for item in sortedDescending {
+            if buckets[item.runtime] == nil {
+                buckets[item.runtime] = []
+                if !preferredOrder.contains(item.runtime) {
+                    extraRuntimes.append(item.runtime)
+                }
+            }
+            buckets[item.runtime]?.append(item)
+        }
+        let runtimes = preferredOrder.filter { buckets[$0] != nil } + extraRuntimes.sorted()
+        guard runtimes.count > 1 else { return sortedDescending }
+
+        var seed: [DiscoveredSourceMeta] = []
+        seed.reserveCapacity(min(sortedDescending.count, runtimes.count * seedPerRuntime))
+        var consumedCounts: [String: Int] = [:]
+        for round in 0..<seedPerRuntime {
+            var addedAny = false
+            for rt in runtimes {
+                guard let list = buckets[rt], round < list.count else { continue }
+                seed.append(list[round])
+                consumedCounts[rt] = round + 1
+                addedAny = true
+            }
+            if !addedAny { break }
+        }
+
+        var remainder: [DiscoveredSourceMeta] = []
+        remainder.reserveCapacity(max(0, sortedDescending.count - seed.count))
+        for rt in runtimes {
+            guard let list = buckets[rt] else { continue }
+            let offset = consumedCounts[rt] ?? 0
+            if offset < list.count {
+                remainder.append(contentsOf: list[offset...])
+            }
+        }
+        remainder.sort { $0.updatedAtMs > $1.updatedAtMs }
+        return seed + remainder
     }
 
     /// O(1) point lookup in `state_5.sqlite` for an unindexed historical parent thread during P0 bootstrap.
@@ -434,6 +508,21 @@ final class WarehouseChangeDetector {
         let updatedMs: Int64
     }
 
+    private func resolveAntigravityTranscript(in resolvedConvDir: URL) -> (url: URL, stat: stat)? {
+        let logsDir = resolvedConvDir
+            .appendingPathComponent(".system_generated", isDirectory: true)
+            .appendingPathComponent("logs", isDirectory: true)
+        let compactURL = logsDir.appendingPathComponent("transcript.jsonl")
+        if let st = SymlinkSafeFileSystem.statRegularFile(atPath: compactURL.path), st.st_size > 0 {
+            return (compactURL, st)
+        }
+        let fullURL = logsDir.appendingPathComponent("transcript_full.jsonl")
+        if let st = SymlinkSafeFileSystem.statRegularFile(atPath: fullURL.path), st.st_size > 0 {
+            return (fullURL, st)
+        }
+        return nil
+    }
+
     private func discoverAntigravitySources(
         roots: [URL],
         hotThresholdMs: Int64?
@@ -446,32 +535,64 @@ final class WarehouseChangeDetector {
             let rootPriority: Int
         }
         var dedupByConversation: [String: Candidate] = [:]
+        var complete = true
 
         for (rootIdx, root) in roots.enumerated() {
             let summaries = readAntigravitySummaryMetadata(
                 dbURL: root.appendingPathComponent("conversation_summaries.db")
             )
-            guard let brainURL = SymlinkSafeFileSystem.resolvedDirectoryURL(
-                at: root.appendingPathComponent("brain", isDirectory: true)
-            ),
-                  let convDirs = try? fm.contentsOfDirectory(
-                at: brainURL,
-                includingPropertiesForKeys: nil,
-                options: [.skipsHiddenFiles]
-            ) else { continue }
+            let brainCandidate = root.appendingPathComponent("brain", isDirectory: true)
+            let brainState = SymlinkSafeFileSystem.inspectDirectoryAccess(
+                at: brainCandidate,
+                stopAtAncestor: root,
+                verifyReadable: true
+            )
+            let brainURL: URL
+            switch brainState {
+            case .accessible(let resolved):
+                brainURL = resolved
+            case .permissionDenied, .danglingSymlink:
+                complete = false
+                continue
+            case .missing:
+                continue
+            }
+
+            let convDirs: [URL]
+            do {
+                convDirs = try fm.contentsOfDirectory(
+                    at: brainURL,
+                    includingPropertiesForKeys: nil,
+                    options: [.skipsHiddenFiles]
+                )
+            } catch {
+                complete = false
+                continue
+            }
 
             for convDir in convDirs {
-                guard let resolvedConvDir = SymlinkSafeFileSystem.resolvedDirectoryURL(at: convDir) else { continue }
+                let convState = SymlinkSafeFileSystem.inspectDirectoryAccess(
+                    at: convDir,
+                    stopAtAncestor: brainURL,
+                    verifyReadable: false
+                )
+                let resolvedConvDir: URL
+                switch convState {
+                case .accessible(let resolved):
+                    resolvedConvDir = resolved
+                case .permissionDenied, .danglingSymlink:
+                    complete = false
+                    continue
+                case .missing:
+                    continue
+                }
+
                 let convID = convDir.lastPathComponent
                 guard !convID.isEmpty else { continue }
 
-                let transcriptURL = resolvedConvDir
-                    .appendingPathComponent(".system_generated", isDirectory: true)
-                    .appendingPathComponent("logs", isDirectory: true)
-                    .appendingPathComponent("transcript.jsonl")
-
-                guard let st = SymlinkSafeFileSystem.statRegularFile(atPath: transcriptURL.path),
-                      st.st_size > 0 else { continue }
+                guard let transcript = resolveAntigravityTranscript(in: resolvedConvDir) else { continue }
+                let transcriptURL = transcript.url
+                let st = transcript.stat
 
                 let mtimeMs = Int64(st.st_mtimespec.tv_sec) * 1000 + Int64(st.st_mtimespec.tv_nsec) / 1_000_000
                 let mtimeNsec = Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec)
@@ -515,7 +636,7 @@ final class WarehouseChangeDetector {
             }
         }
 
-        return (dedupByConversation.values.map(\.meta), true)
+        return (dedupByConversation.values.map(\.meta), complete)
     }
 
     private func readAntigravitySummaryMetadata(dbURL: URL) -> [String: AntigravitySummaryMeta] {
@@ -560,30 +681,47 @@ final class WarehouseChangeDetector {
         return map
     }
 
-    private func computeAntigravityStamp(roots: [URL]) -> String {
-        guard !roots.isEmpty else { return "missing" }
+    private func computeAntigravityStamp(roots: [URL], hasConfiguredEntry: Bool) -> String {
+        guard !roots.isEmpty else { return hasConfiguredEntry ? "inaccessible" : "missing" }
         let fm = FileManager.default
         var parts: [String] = []
         var count = 0
         for root in roots {
             parts.append("db:\(root.path):\(fileAndWALStamp(root.appendingPathComponent("conversation_summaries.db")))")
-            guard let brainURL = SymlinkSafeFileSystem.resolvedDirectoryURL(
-                at: root.appendingPathComponent("brain", isDirectory: true)
-            ),
-                  let convDirs = try? fm.contentsOfDirectory(
+            let brainCandidate = root.appendingPathComponent("brain", isDirectory: true)
+            let brainState = SymlinkSafeFileSystem.inspectDirectoryAccess(
+                at: brainCandidate,
+                stopAtAncestor: root,
+                verifyReadable: true
+            )
+            let brainURL: URL
+            switch brainState {
+            case .accessible(let resolved):
+                brainURL = resolved
+            case .permissionDenied:
+                parts.append("brain-denied:\(root.path)")
+                continue
+            case .danglingSymlink:
+                parts.append("brain-dangling:\(root.path)")
+                continue
+            case .missing:
+                continue
+            }
+            guard let convDirs = try? fm.contentsOfDirectory(
                 at: brainURL,
                 includingPropertiesForKeys: nil,
                 options: [.skipsHiddenFiles]
-            ) else { continue }
+            ) else {
+                parts.append("brain-unreadable:\(brainURL.path)")
+                continue
+            }
             for convDir in convDirs {
                 count += 1
                 if count > 4096 { break }
-                guard let resolvedConvDir = SymlinkSafeFileSystem.resolvedDirectoryURL(at: convDir) else { continue }
-                let transcriptPath = resolvedConvDir
-                    .appendingPathComponent(".system_generated/logs/transcript.jsonl")
-                    .path
-                guard let st = SymlinkSafeFileSystem.statRegularFile(atPath: transcriptPath) else { continue }
-                parts.append("tr:\(transcriptPath):\(st.st_ino):\(st.st_size):\(st.st_mtimespec.tv_sec):\(st.st_mtimespec.tv_nsec)")
+                guard let resolvedConvDir = SymlinkSafeFileSystem.resolvedDirectoryURL(at: convDir),
+                      let transcript = resolveAntigravityTranscript(in: resolvedConvDir) else { continue }
+                let st = transcript.stat
+                parts.append("tr:\(transcript.url.path):\(st.st_ino):\(st.st_size):\(st.st_mtimespec.tv_sec):\(st.st_mtimespec.tv_nsec)")
             }
         }
         parts.sort()
@@ -602,8 +740,10 @@ final class WarehouseChangeDetector {
         return statPart(resolved.path) + "|" + statPart(resolved.path + "-wal")
     }
 
-    private func computeClaudeDirStamp(root: URL) -> String {
-        guard SymlinkSafeFileSystem.statDirectory(atPath: root.path) != nil else { return "missing" }
+    private func computeClaudeDirStamp(root: URL, hasInaccessibleEntry: Bool = false) -> String {
+        guard SymlinkSafeFileSystem.statDirectory(atPath: root.path) != nil else {
+            return hasInaccessibleEntry ? "inaccessible" : "missing"
+        }
         var hasher = SHA256()
         var entries: [String] = []
         _ = try? SymlinkSafeFileSystem.walkRegularFiles(

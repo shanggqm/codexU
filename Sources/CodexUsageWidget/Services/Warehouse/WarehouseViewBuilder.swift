@@ -23,6 +23,7 @@ struct WarehouseViewPublication {
     let observedAt: Date
     let isTodayPending: Bool
     let isFullyConverged: Bool
+    var pendingBackfillSources: Int = 0
 }
 
 struct WarehouseViewBatchPublication {
@@ -35,6 +36,7 @@ struct WarehouseViewBatchPublication {
     let isTodayPending: Bool
     let isFullyConverged: Bool
     let isAggregateOnly: Bool
+    var pendingBackfillSources: Int = 0
 }
 
 /// Builds complete LocalUsage + LeadershipDashboardSnapshot directly in memory from the 4 compact

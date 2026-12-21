@@ -307,6 +307,15 @@ enum CodexReaderInstallation: Equatable, Sendable {
         }
     }
 
+    /// True when Reader is installed locally/globally but older than `CodexReaderLocator.recommendedVersion`
+    /// (e.g. v0.2.x lacking Antigravity support or v0.3.0 lacking live Antigravity theme hot-reload).
+    var needsRecommendedUpgrade: Bool {
+        guard isAvailable else { return false }
+        if !supportsAntigravity { return true }
+        guard let version = effectiveStartVersionString else { return false }
+        return CodexReaderLocator.compareSemver(version, CodexReaderLocator.recommendedVersion) < 0
+    }
+
     var runtimeSupportsWebEditor: Bool {
         switch self {
         case let .initialized(_, _, _, _, _, supportsEditor, _, _, _, _, _),

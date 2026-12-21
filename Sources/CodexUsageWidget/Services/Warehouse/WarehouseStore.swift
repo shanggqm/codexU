@@ -68,6 +68,7 @@ struct WarehouseCursorDigest: Equatable {
     let fileFormat: String
     let stampJSON: String
     let needsRebuild: Bool
+    let retryAfterMs: Int64
     let threadModel: String?
     let projectKey: String
     let sourceKind: String
@@ -261,6 +262,27 @@ final class WarehouseStore {
                         try execute("DELETE FROM warehouse_meta WHERE key = 'last_reconcile_day'")
                     }
                     try setMeta("codex_inference_parser_rev", value: WarehouseSchema.codexInferenceParserRevision)
+                }
+            }
+
+            // One-time recovery when UsageSourceAccess reader capabilities advance (e.g. symlink /
+            // removable-volume support): reset stuck corrupt_backoff / missing_preserved cursors
+            // and clear last_reconcile_day so upgraded installs recover automatically.
+            let currentSourceAccessVersion = String(UsageSourceAccess.readerVersion)
+            if (try meta("source_access_version")) != currentSourceAccessVersion {
+                try transaction {
+                    let hasRecoverableRows = (try scalar(
+                        "SELECT 1 FROM source_cursor WHERE status IN ('corrupt_backoff', 'missing_preserved') LIMIT 1"
+                    )) != nil
+                    if hasRecoverableRows {
+                        try execute("""
+                            UPDATE source_cursor
+                            SET status = 'pending', fail_count = 0, retry_after_ms = 0, needs_rebuild = 1
+                            WHERE status IN ('corrupt_backoff', 'missing_preserved')
+                            """)
+                    }
+                    try execute("DELETE FROM warehouse_meta WHERE key = 'last_reconcile_day'")
+                    try setMeta("source_access_version", value: currentSourceAccessVersion)
                 }
             }
 
@@ -659,7 +681,7 @@ final class WarehouseStore {
         var map: [String: WarehouseCursorDigest] = [:]
         try forEachRow("""
             SELECT source_pk, runtime, logical_id, source_updated_ms, status, file_format,
-                   stamp_json, needs_rebuild, thread_model, project_key, source_kind
+                   stamp_json, needs_rebuild, retry_after_ms, thread_model, project_key, source_kind
             FROM source_cursor
             """) { stmt in
             let pk = sqlite3_column_int64(stmt, 0)
@@ -670,14 +692,15 @@ final class WarehouseStore {
             let format = Self.colText(stmt, 5) ?? "unknown"
             let stamp = Self.colText(stmt, 6) ?? "{}"
             let rebuild = sqlite3_column_int64(stmt, 7) != 0
-            let model = Self.colText(stmt, 8)
-            let projectKey = Self.colText(stmt, 9) ?? ""
-            let sourceKind = Self.colText(stmt, 10) ?? "main"
+            let retryAfter = sqlite3_column_int64(stmt, 8)
+            let model = Self.colText(stmt, 9)
+            let projectKey = Self.colText(stmt, 10) ?? ""
+            let sourceKind = Self.colText(stmt, 11) ?? "main"
             map["\(runtime):\(logical)"] = WarehouseCursorDigest(
                 sourcePK: pk, runtime: runtime, logicalID: logical,
                 sourceUpdatedMs: updated, status: status, fileFormat: format,
-                stampJSON: stamp, needsRebuild: rebuild, threadModel: model,
-                projectKey: projectKey, sourceKind: sourceKind
+                stampJSON: stamp, needsRebuild: rebuild, retryAfterMs: retryAfter,
+                threadModel: model, projectKey: projectKey, sourceKind: sourceKind
             )
         }
         return map

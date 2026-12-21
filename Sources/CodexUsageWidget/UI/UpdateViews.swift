@@ -12,7 +12,7 @@ struct AppUpdateFooterButton: View {
                 updateStore.requestPromptForCurrentUpdate()
             } label: {
                 Label(language.text("新版 \(version)", "Update \(version)"), systemImage: "arrow.down.circle.fill")
-                    .font(.system(size: 10, weight: .semibold))
+                    .appFont(.captionMetric, design: .default)
                     .labelStyle(.titleAndIcon)
             }
             .buttonStyle(.plain)
@@ -37,22 +37,22 @@ struct AppUpdateMenuRow: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: statusIcon)
-                    .font(.system(size: 12, weight: .semibold))
+                    .appFont(.callout)
                     .foregroundStyle(statusColor)
                     .frame(width: 18)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(statusTitle)
-                        .font(.system(size: 11, weight: .semibold))
+                        .appFont(.bodyEmphasis)
                         .foregroundStyle(.primary)
                     Text(statusDetail)
-                        .font(.system(size: 9, weight: .medium))
+                        .appFont(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.82)
                 }
                 Spacer(minLength: 8)
                 Image(systemName: trailingIcon)
-                    .font(.system(size: 10, weight: .bold))
+                    .appFont(.caption)
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 10)
@@ -222,7 +222,7 @@ private struct UpdateIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 12, weight: .semibold))
+                .appFont(.callout)
                 .foregroundStyle(foregroundColor)
                 .frame(width: 30, height: 28)
                 .background(
@@ -303,6 +303,10 @@ struct AppUpdatePromptView: View {
             paletteID: settings.paletteID,
             appearance: PaletteAppearance(effectiveColorScheme)
         )
+        .appTypography(
+            sizeLevel: settings.fontSizeLevel,
+            weightLevel: settings.fontWeightLevel
+        )
         .environment(\.colorScheme, effectiveColorScheme)
         .preferredColorScheme(settings.themeMode.preferredColorScheme)
         .readableForegroundHierarchy(effectiveColorScheme)
@@ -320,13 +324,13 @@ struct AppUpdatePromptView: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .center, spacing: 6) {
                     Text(language.text("发现 codexU 新版本", "New codexU Update Available"))
-                        .font(.system(size: 16, weight: .semibold, design: .rounded))
+                        .appFont(.metricEmphasis, design: .rounded)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
 
                     if release?.prerelease == true {
                         Text("Beta")
-                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .appFont(.captionMetric)
                             .foregroundStyle(FixedVisualPalette.statusInfo)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
@@ -343,17 +347,15 @@ struct AppUpdatePromptView: View {
 
                 HStack(alignment: .center, spacing: 6) {
                     Text("v\(promptResult.currentVersion)")
-                        .font(.system(size: 11.5, weight: .medium, design: .rounded))
-                        .monospacedDigit()
+                        .appFont(.calloutMetric)
                         .foregroundStyle(.secondary)
 
                     Image(systemName: "arrow.right")
-                        .font(.system(size: 9, weight: .bold))
+                        .appFont(.caption)
                         .foregroundStyle(.secondary)
 
                     Text("v\(promptResult.latestVersionLabel ?? "--")")
-                        .font(.system(size: 11.5, weight: .bold, design: .rounded))
-                        .monospacedDigit()
+                        .appFont(.calloutMetric)
                         .foregroundStyle(visualTokens.accent.primary.color)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
@@ -364,8 +366,7 @@ struct AppUpdatePromptView: View {
 
                     if let publishedDateText {
                         Text("· \(publishedDateText)")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .monospacedDigit()
+                            .appFont(.footnoteMetric, design: .default)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
@@ -379,12 +380,12 @@ struct AppUpdatePromptView: View {
     private var assetSummaryRow: some View {
         HStack(spacing: 8) {
             Image(systemName: promptResult.preferredAsset == nil ? "globe" : "desktopcomputer")
-                .font(.system(size: 11.5, weight: .semibold))
+                .appFont(.callout)
                 .foregroundStyle(FixedVisualPalette.statusInfo)
                 .frame(width: 16)
 
             Text(assetSummaryText)
-                .font(.system(size: 11, weight: .medium))
+                .appFont(.footnote)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
@@ -407,7 +408,7 @@ struct AppUpdatePromptView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
                 Label(language.text("更新内容", "What's New"), systemImage: "doc.text")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .appFont(.sectionTitle)
                     .foregroundStyle(.primary)
 
                 Spacer(minLength: 6)
@@ -418,9 +419,9 @@ struct AppUpdatePromptView: View {
                     } label: {
                         HStack(spacing: 3) {
                             Text(language.text("完整说明", "Release Page"))
-                                .font(.system(size: 10.5, weight: .medium))
+                                .appFont(.footnote)
                             Image(systemName: "arrow.up.right")
-                                .font(.system(size: 9, weight: .semibold))
+                                .appFont(.caption)
                         }
                         .foregroundStyle(isHoveringReleaseLink ? visualTokens.accent.primary.color : .secondary)
                     }
@@ -439,7 +440,7 @@ struct AppUpdatePromptView: View {
                             "暂无摘要说明，可点击右上角「完整说明」查看 GitHub Release 页面。",
                             "No summary notes provided. Open the Release Page above for full details."
                         ))
-                        .font(.system(size: 11.5, weight: .regular))
+                        .appFont(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     } else {
@@ -470,7 +471,7 @@ struct AppUpdatePromptView: View {
         switch item.kind {
         case .heading:
             Text(item.text)
-                .font(.system(size: 11.5, weight: .semibold))
+                .appFont(.bodyEmphasis)
                 .foregroundStyle(.primary)
                 .padding(.top, item.id == 0 ? 0 : 4)
                 .fixedSize(horizontal: false, vertical: true)
@@ -481,13 +482,13 @@ struct AppUpdatePromptView: View {
                     .frame(width: 4.5, height: 4.5)
                     .padding(.top, 5.5)
                 Text(item.text)
-                    .font(.system(size: 11.5, weight: .regular))
+                    .appFont(.callout)
                     .foregroundStyle(.primary.opacity(0.9))
                     .fixedSize(horizontal: false, vertical: true)
             }
         case .paragraph:
             Text(item.text)
-                .font(.system(size: 11.5, weight: .regular))
+                .appFont(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -499,7 +500,7 @@ struct AppUpdatePromptView: View {
                 updateStore.skipVersionFromPrompt()
             } label: {
                 Text(language.text("跳过此版本", "Skip Version"))
-                    .font(.system(size: 11.5, weight: .medium))
+                    .appFont(.callout)
                     .foregroundStyle(isHoveringSkip ? .primary : .secondary)
                     .padding(.vertical, 5)
                     .padding(.horizontal, 4)
@@ -514,7 +515,7 @@ struct AppUpdatePromptView: View {
                 updateStore.remindLaterFromPrompt()
             } label: {
                 Text(language.text("稍后提醒", "Remind Later"))
-                    .font(.system(size: 12, weight: .semibold))
+                    .appFont(.calloutMetric, design: .default)
                     .foregroundStyle(.primary)
                     .padding(.horizontal, 12)
                     .frame(height: 30)
@@ -545,7 +546,7 @@ struct AppUpdatePromptView: View {
                         : language.text("下载新版", "Download"),
                     systemImage: "arrow.down.circle.fill"
                 )
-                .font(.system(size: 12, weight: .semibold))
+                .appFont(.calloutMetric, design: .default)
                 .foregroundStyle(Color.white)
                 .padding(.horizontal, 14)
                 .frame(height: 30)

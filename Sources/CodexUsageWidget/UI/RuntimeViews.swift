@@ -382,6 +382,7 @@ struct RuntimeTierUnifiedChip: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.typography) private var typography
     let viewScope: RuntimeViewScope
     let tier: ResolvedRuntimeMembershipTier?
     let isSelected: Bool
@@ -442,14 +443,14 @@ struct RuntimeTierUnifiedChip: View {
             RuntimeViewLogoView(scope: viewScope, size: style.iconSize)
 
             Text(viewScope.localizedDisplayName(language))
-                .font(.system(size: style.nameFontSize, weight: .semibold))
+                .font(typography.font(style == .ringCard ? .caption : (isSelected ? .calloutMetric : .callout), design: .default))
                 .foregroundStyle(palette.nameColor)
                 .lineLimit(1)
                 .minimumScaleFactor(0.84)
 
             if let tier, tier.hasVisibleBadge, let shortLabel = tier.shortLabel {
                 Text("·")
-                    .font(.system(size: style.nameFontSize, weight: .medium))
+                    .font(typography.font(style == .ringCard ? .caption : .callout, design: .default))
                     .foregroundStyle(palette.accentColor.opacity(0.46))
                     .padding(.horizontal, -2)
 
@@ -460,14 +461,13 @@ struct RuntimeTierUnifiedChip: View {
                             .frame(width: style.glyphSize, height: style.glyphSize)
                     } else if effectiveLevel.usesOrgFrame {
                         Image(systemName: "building.2.fill")
-                            .font(.system(size: style.glyphSize, weight: .semibold))
+                            .font(typography.iconFont(.caption, scale: 0.9))
                             .foregroundStyle(palette.accentColor.opacity(0.88))
                     }
 
                     Text(shortLabel)
-                        .font(.system(
-                            size: style.tierFontSize,
-                            weight: .bold,
+                        .font(typography.font(
+                            .captionMetric,
                             design: effectiveLevel.usesMonospaceBadge ? .monospaced : .rounded
                         ))
                         .foregroundStyle(palette.accentColor)
@@ -743,6 +743,10 @@ struct RuntimeStatusMenuView: View {
             paletteID: settings.paletteID,
             appearance: PaletteAppearance(colorScheme)
         )
+        .appTypography(
+            sizeLevel: settings.fontSizeLevel,
+            weightLevel: settings.fontWeightLevel
+        )
         .readableForegroundHierarchy(colorScheme)
     }
 
@@ -756,9 +760,9 @@ struct RuntimeStatusMenuView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text("codexU")
-                    .font(.system(size: 14, weight: .semibold))
+                    .appFont(.sectionTitle)
                 Text(store.homeStatusText(kind: .quota, language: language))
-                    .font(.system(size: 10, weight: .medium))
+                    .appFont(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer()
@@ -766,7 +770,7 @@ struct RuntimeStatusMenuView: View {
                 store.refresh()
             } label: {
                 Image(systemName: store.isRefreshing ? "hourglass" : "arrow.clockwise")
-                    .font(.system(size: 12, weight: .semibold))
+                    .appFont(.callout)
                     .frame(width: 26, height: 24)
             }
             .buttonStyle(.plain)
@@ -789,21 +793,21 @@ struct RuntimeStatusMenuView: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: attentionIcon(item.kind))
-                    .font(.system(size: 12, weight: .semibold))
+                    .appFont(.callout)
                     .foregroundStyle(attentionColor(item.kind))
                     .frame(width: 18)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(attentionTitle(item.kind))
-                        .font(.system(size: 11, weight: .semibold))
+                        .appFont(.bodyEmphasis)
                         .foregroundStyle(.primary)
                     Text(attentionDetail(item))
-                        .font(.system(size: 9, weight: .medium))
+                        .appFont(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
                 Image(systemName: item.kind == .update ? "arrow.up.right" : "chevron.right")
-                    .font(.system(size: 10, weight: .bold))
+                    .appFont(.caption)
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 10)
@@ -902,7 +906,7 @@ struct RuntimeStatusMenuView: View {
     private func menuCommandButton(title: String, systemName: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: systemName)
-                .font(.system(size: 11, weight: .semibold))
+                .appFont(.callout)
                 .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity, minHeight: 32)
                 .background(
@@ -949,11 +953,11 @@ struct RuntimeSummaryCard: View {
                 HStack(alignment: .center, spacing: 8) {
                     RuntimeLogoView(scope: summary.scope, size: 24)
                     Text(summary.displayName)
-                        .font(.system(size: 15, weight: .semibold))
+                        .appFont(.sectionTitle)
                         .foregroundStyle(.primary)
                     Spacer()
                     Text(quotaStatus?.label(language, kind: .quota) ?? summary.status.localized(language))
-                        .font(.system(size: 10, weight: .bold))
+                        .appFont(.captionMetric)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(
@@ -973,17 +977,16 @@ struct RuntimeSummaryCard: View {
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         Text(language.text("今日 token", "Today"))
-                            .font(.system(size: 9, weight: .medium))
+                            .appFont(.caption)
                             .foregroundStyle(.secondary)
                         Text(TokenFormatter.format(summary.todayTokens))
-                            .font(.system(size: 15, weight: .bold, design: .rounded))
-                            .monospacedDigit()
+                            .appFont(.metricEmphasis)
                     }
                     .frame(width: 82, alignment: .leading)
                 }
 
                 Text(localizedSourceLabel)
-                    .font(.system(size: 9, weight: .medium))
+                    .appFont(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
@@ -1049,11 +1052,10 @@ struct RuntimeSummaryCard: View {
     private func quotaColumn(_ item: RuntimeQuotaSummaryItem, width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(item.title)
-                .font(.system(size: 9, weight: .medium))
+                .appFont(.caption)
                 .foregroundStyle(.secondary)
             Text(runtimeFormatPercent(item.value))
-                .font(.system(size: 15, weight: .bold, design: .rounded))
-                .monospacedDigit()
+                .appFont(.metricEmphasis)
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
                     Capsule(style: .continuous)
@@ -1065,7 +1067,7 @@ struct RuntimeSummaryCard: View {
             }
             .frame(height: 4)
             Text(item.resetsAt.map { runtimeTimeOnly($0) } ?? "--")
-                .font(.system(size: 8, weight: .medium))
+                .appFont(.caption)
                 .foregroundStyle(.tertiary)
         }
         .frame(width: width, alignment: .leading)
@@ -1074,20 +1076,20 @@ struct RuntimeSummaryCard: View {
     private var quotaUnavailableColumn: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(language.text("额度", "Quota"))
-                .font(.system(size: 9, weight: .medium))
+                .appFont(.caption)
                 .foregroundStyle(.secondary)
             HStack(spacing: 5) {
                 Image(systemName: quotaUnavailableSystemName)
-                    .font(.system(size: 10, weight: .semibold))
+                    .appFont(.footnote)
                     .foregroundStyle(statusTint)
                 Text(quotaUnavailableTitle)
-                    .font(.system(size: 12, weight: .semibold))
+                    .appFont(.calloutMetric, design: .default)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.82)
             }
             Text(quotaUnavailableDetail)
-                .font(.system(size: 8, weight: .medium))
+                .appFont(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.82)
@@ -1232,10 +1234,10 @@ struct AllRuntimePopoverStrip: View {
                 RuntimeViewLogoView(scope: .all, size: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(language.text("全部汇总", "All Runtimes"))
-                        .font(.system(size: 13, weight: .semibold))
+                        .appFont(.sectionTitle)
                         .foregroundStyle(.primary)
                     Text(subtitle)
-                        .font(.system(size: 9.5, weight: .medium))
+                        .appFont(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.82)
@@ -1243,11 +1245,10 @@ struct AllRuntimePopoverStrip: View {
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(language.text("今日总 token", "Today total"))
-                        .font(.system(size: 8.5, weight: .medium))
+                        .appFont(.caption)
                         .foregroundStyle(.secondary)
                     Text(TokenFormatter.format(todayTokens))
-                        .font(.system(size: 14, weight: .bold, design: .rounded))
-                        .monospacedDigit()
+                        .appFont(.metricEmphasis)
                         .foregroundStyle(.primary)
                 }
             }

@@ -71,9 +71,10 @@ enum RuntimeAvailabilityDetector {
             home.appendingPathComponent(".codex/sqlite/state_5.sqlite").path,
             home.appendingPathComponent(".codex/sessions").path,
             home.appendingPathComponent(".codex/auth.json").path,
-            home.appendingPathComponent(".local/bin/codex").path
+            home.appendingPathComponent(".local/bin/codex").path,
+            home.appendingPathComponent("Applications/Codex.app").path
         ]
-        if localPaths.contains(where: { fm.fileExists(atPath: $0) }) {
+        if localPaths.contains(where: { fm.fileExists(atPath: $0) || SymlinkSafeFileSystem.entryExistsOrIsSymlink(atPath: $0) }) {
             return true
         }
         if let executableCheck {
@@ -104,7 +105,7 @@ enum RuntimeAvailabilityDetector {
             home.appendingPathComponent(".claude/statusline-snapshot.json").path,
             home.appendingPathComponent(".claude.json").path
         ]
-        if localPaths.contains(where: { fm.fileExists(atPath: $0) }) {
+        if localPaths.contains(where: { fm.fileExists(atPath: $0) || SymlinkSafeFileSystem.entryExistsOrIsSymlink(atPath: $0) }) {
             return true
         }
 
@@ -137,7 +138,15 @@ enum RuntimeAvailabilityDetector {
         allowSystemPaths: Bool,
         executableCheck: (() -> Bool)?
     ) -> Bool {
-        if !AntigravitySourceRoots.existingRoots(home: home).isEmpty {
+        if AntigravitySourceRoots.hasAnyConfiguredRootEntry(home: home)
+            || !AntigravitySourceRoots.existingRoots(home: home).isEmpty {
+            return true
+        }
+        let localAppPaths = [
+            home.appendingPathComponent("Applications/Antigravity.app").path,
+            home.appendingPathComponent("Library/Application Support/Antigravity").path
+        ]
+        if localAppPaths.contains(where: { fm.fileExists(atPath: $0) }) {
             return true
         }
         let localCLICandidates = [

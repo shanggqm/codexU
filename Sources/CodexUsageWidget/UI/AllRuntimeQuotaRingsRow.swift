@@ -7,12 +7,14 @@ struct AllRuntimeQuotaRingsRow: View {
     var particleAnimationMode: ParticleAnimationMode = .standard
     var resolvedTier: (RuntimeScope) -> ResolvedRuntimeMembershipTier? = { _ in nil }
     let onSelectRuntime: (RuntimeScope) -> Void
+    @Environment(\.typography) private var typography
 
     private var displayedRows: [RuntimeQuotaOverviewRow] {
         Array(rows.prefix(3))
     }
 
     var body: some View {
+        let canvasHeight = typography.layout.overviewVisualCanvasHeight
         HStack(alignment: .center, spacing: 10) {
             ForEach(displayedRows) { row in
                 Button {
@@ -27,10 +29,10 @@ struct AllRuntimeQuotaRingsRow: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .frame(maxWidth: .infinity, minHeight: 145, maxHeight: 145, alignment: .center)
+                .frame(maxWidth: .infinity, minHeight: canvasHeight, maxHeight: canvasHeight, alignment: .center)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 145, maxHeight: 145, alignment: .center)
+        .frame(maxWidth: .infinity, minHeight: canvasHeight, maxHeight: canvasHeight, alignment: .center)
     }
 }
 
@@ -41,6 +43,7 @@ struct RuntimeQuotaRingCard: View {
     let visualEnergyMode: VisualEnergyMode
     var particleAnimationMode: ParticleAnimationMode = .standard
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var isHovering = false
@@ -67,7 +70,10 @@ struct RuntimeQuotaRingCard: View {
                 visualEnergyMode: visualEnergyMode,
                 animationMode: .powerSaving
             )
-            .frame(width: 145, height: 145)
+            .frame(
+                width: typography.layout.overviewVisualCanvasHeight,
+                height: typography.layout.overviewVisualCanvasHeight
+            )
             .scaleEffect(0.925)
 
             VStack(spacing: 0) {
@@ -87,11 +93,10 @@ struct RuntimeQuotaRingCard: View {
 
                     if let badge = headerBadge {
                         Text(badge.text)
-                            .font(.system(size: 8, weight: .bold, design: .rounded))
-                            .monospacedDigit()
+                            .appFont(.captionMetric)
                             .foregroundStyle(badge.accented ? visualTokens.accent.primary.color : .secondary)
-                            .padding(.horizontal, 5)
-                            .frame(height: 16)
+                            .padding(.horizontal, 5.5)
+                            .frame(minHeight: 18)
                             .background(
                                 Capsule(style: .continuous)
                                     .fill(.ultraThinMaterial)
@@ -114,7 +119,12 @@ struct RuntimeQuotaRingCard: View {
             }
             .allowsHitTesting(false)
         }
-        .frame(maxWidth: .infinity, minHeight: 145, maxHeight: 145, alignment: .center)
+        .frame(
+            maxWidth: .infinity,
+            minHeight: typography.layout.overviewVisualCanvasHeight,
+            maxHeight: typography.layout.overviewVisualCanvasHeight,
+            alignment: .center
+        )
         .background(
             RoundedRectangle(cornerRadius: dashboardCardCornerRadius, style: .continuous)
                 .fill(

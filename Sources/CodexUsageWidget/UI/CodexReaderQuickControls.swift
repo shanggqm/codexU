@@ -89,12 +89,12 @@ struct CodexReaderClientPresentation {
             let ver = installation.versionString.map { "v\($0)" } ?? language.text("旧版", "older")
             return CodexReaderClientPresentation(
                 tone: .warning,
-                statusBadge: language.text("需升级 v0.3.0", "Upgrade v0.3.0"),
+                statusBadge: language.text("需升级 v\(CodexReaderLocator.recommendedVersion)", "Upgrade v\(CodexReaderLocator.recommendedVersion)"),
                 subtitle: language.text(
                     "当前 \(ver) 仅支持 Codex · 不含 IDE",
                     "\(ver) supports Codex only · no IDE"
                 ),
-                primaryButtonTitle: language.text("复制升级命令", "Copy Upgrade"),
+                primaryButtonTitle: language.text("一键升级…", "Upgrade…"),
                 isUpgradeAction: true,
                 isPrimaryDisabled: false
             )
@@ -223,7 +223,7 @@ struct CodexTitlebarLauncherButton: View {
                     }
                 }
                 Text("Reader")
-                    .font(.system(size: 11, weight: .semibold))
+                    .appFont(.callout)
                     .foregroundStyle(.primary)
             }
             .padding(.horizontal, 8)
@@ -333,12 +333,12 @@ private struct CodexQuickLauncherPopover: View {
             if snapshot.installation.isAvailable && !featuredThemes.isEmpty {
                 HStack {
                     Text(language.text("共享书笺样式", "Shared Folio Styles"))
-                        .font(.system(size: 10, weight: .semibold))
+                        .appFont(.footnote)
                         .foregroundStyle(.secondary)
                     Spacer()
                     if let active = snapshot.activeTheme {
                         Text(active.localizedName(language: language))
-                            .font(.system(size: 10, weight: .semibold))
+                            .appFont(.footnoteMetric, design: .default)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
@@ -352,22 +352,67 @@ private struct CodexQuickLauncherPopover: View {
                     }
                 }
             } else {
-                Text(language.text(
-                    "未检测到 Reader 组件，可先原生启动或在画廊查看安装命令。",
-                    "Reader not installed. Launch natively or open styles for setup."
-                ))
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-                .padding(.vertical, 4)
-                .padding(.horizontal, 2)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(language.text(
+                        "尚未安装 AI Reader 组件，授权后可在终端一键安装并共享 7 套阅读主题。",
+                        "AI Reader is not installed. Authorize Terminal install for 7 shared reading themes."
+                    ))
+                    .appFont(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 2)
+
+                    Button {
+                        readerStore.requestInstallOrUpgrade(beforePrompt: onClosePopover)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .appFont(.footnote)
+                            Text(language.text("授权安装 AI Reader…", "Install AI Reader…"))
+                                .appFont(.calloutMetric, design: .default)
+                        }
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, minHeight: 28)
+                        .background(visualTokens.accent.primary.color, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.vertical, 2)
+            }
+
+            if snapshot.installation.needsRecommendedUpgrade {
+                Button {
+                    readerStore.requestInstallOrUpgrade(beforePrompt: onClosePopover)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .appFont(.footnote)
+                        Text(language.text(
+                            "升级 AI Reader 至 v\(CodexReaderLocator.recommendedVersion)…",
+                            "Upgrade AI Reader to v\(CodexReaderLocator.recommendedVersion)…"
+                        ))
+                        .appFont(.footnoteMetric, design: .default)
+                    }
+                    .foregroundStyle(CodexReaderClientBadgeTone.warning.badgeTextColor(colorScheme))
+                    .frame(maxWidth: .infinity, minHeight: 26)
+                    .background(
+                        CodexReaderClientBadgeTone.warning.badgeBackground(colorScheme),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(FixedVisualPalette.statusWarning.opacity(0.36), lineWidth: 0.75)
+                    )
+                }
+                .buttonStyle(.plain)
             }
 
             Button(action: onOpenGallery) {
                 HStack(spacing: 5) {
                     Image(systemName: "square.grid.2x2")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .appFont(.footnote)
                     Text(language.text("全部样张与双端设置…", "All Specimens & Settings…"))
-                        .font(.system(size: 11, weight: .semibold))
+                        .appFont(.callout)
                 }
                 .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity, minHeight: 28)
@@ -389,7 +434,17 @@ private struct CodexQuickLauncherPopover: View {
             paletteID: settings.paletteID,
             appearance: PaletteAppearance(colorScheme)
         )
+        .appTypography(
+            sizeLevel: settings.fontSizeLevel,
+            weightLevel: settings.fontWeightLevel
+        )
         .readableForegroundHierarchy(colorScheme)
+        .onAppear {
+            readerStore.promptInstallOrUpgradeIfNeeded(beforePrompt: onClosePopover)
+        }
+        .onChange(of: snapshot.checkedAt) { _ in
+            readerStore.promptInstallOrUpgradeIfNeeded(beforePrompt: onClosePopover)
+        }
     }
 
     private func clientRow(for client: CodexReaderClient) -> some View {
@@ -411,7 +466,7 @@ private struct CodexQuickLauncherPopover: View {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 5) {
                     Text(client.displayName)
-                        .font(.system(size: 11, weight: .semibold))
+                        .appFont(.calloutMetric, design: .default)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     Circle()
@@ -419,7 +474,7 @@ private struct CodexQuickLauncherPopover: View {
                         .frame(width: 6, height: 6)
                 }
                 Text(pres.statusBadge)
-                    .font(.system(size: 9.5, weight: .medium))
+                    .appFont(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -434,7 +489,7 @@ private struct CodexQuickLauncherPopover: View {
                 )
             } label: {
                 Text(pres.primaryButtonTitle)
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .appFont(.footnoteMetric, design: .default)
                     .foregroundStyle(pres.isUpgradeAction ? pres.tone.badgeTextColor(colorScheme) : Color.white)
                     .padding(.horizontal, 9)
                     .frame(height: 23)
@@ -486,7 +541,7 @@ private struct CodexQuickLauncherPopover: View {
                     endPoint: .trailing
                 )
                 Text(theme.localizedName(language: language))
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .appFont(.footnoteMetric, design: .default)
                     .foregroundStyle(.white)
                     .shadow(color: Color.black.opacity(0.5), radius: 3, y: 1)
                     .lineLimit(1)
@@ -497,7 +552,7 @@ private struct CodexQuickLauncherPopover: View {
             .overlay(alignment: .topTrailing) {
                 if isCurrent {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 7.5, weight: .bold))
+                        .appFont(.caption)
                         .foregroundStyle(.white)
                         .frame(width: 15, height: 15)
                         .background(visualTokens.accent.primary.color, in: Circle())
@@ -556,11 +611,11 @@ struct CodexMenuBarQuickStrip: View {
 
             VStack(alignment: .leading, spacing: 1.5) {
                 Text(titleLine)
-                    .font(.system(size: 11, weight: .semibold))
+                    .appFont(.calloutMetric, design: .default)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 Text(subtitleLine)
-                    .font(.system(size: 9.5, weight: .medium))
+                    .appFont(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -574,7 +629,7 @@ struct CodexMenuBarQuickStrip: View {
 
                 Button(action: onOpenGallery) {
                     Text(language.text("样式", "Styles"))
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .appFont(.footnoteMetric, design: .default)
                         .foregroundStyle(.primary)
                         .padding(.horizontal, 8)
                         .frame(height: 24)
@@ -742,12 +797,12 @@ struct CodexReaderSettingsRows: View {
                         )
                     }
                     Text(styleCardTitle)
-                        .font(.system(size: settingsControlFontSize, weight: .semibold))
+                        .appFont(.calloutMetric, design: .default)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
+                        .appFont(.caption)
                         .foregroundStyle(.secondary)
                 }
                 .padding(.leading, snapshot.installation.isAvailable ? 6 : 10)

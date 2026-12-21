@@ -91,6 +91,10 @@ struct CodexReaderGalleryView: View {
             }
             readerStore.refresh(forceReloadCatalog: false)
             readerStore.prefetchCovers(maxPixelSize: 640)
+            readerStore.promptInstallOrUpgradeIfNeeded()
+        }
+        .onChange(of: snapshot.checkedAt) { _ in
+            readerStore.promptInstallOrUpgradeIfNeeded()
         }
         .onChange(of: snapshot.themes) { _ in
             readerStore.prefetchCovers(maxPixelSize: 640)
@@ -99,6 +103,10 @@ struct CodexReaderGalleryView: View {
             catalog: settings.paletteCatalog,
             paletteID: settings.paletteID,
             appearance: PaletteAppearance(colorScheme)
+        )
+        .appTypography(
+            sizeLevel: settings.fontSizeLevel,
+            weightLevel: settings.fontWeightLevel
         )
         .readableForegroundHierarchy(colorScheme)
     }
@@ -134,7 +142,7 @@ struct CodexReaderGalleryView: View {
             Color.clear.frame(width: 66, height: 1)
 
             Text(language.text("阅读样式", "Reader Styles"))
-                .font(.system(size: 13, weight: .semibold))
+                .appFont(.sectionTitle)
                 .foregroundStyle(.primary)
 
             statusCapsule
@@ -145,7 +153,7 @@ struct CodexReaderGalleryView: View {
                 previewDarkPaper.toggle()
             } label: {
                 Image(systemName: previewDarkPaper ? "sun.max" : "moon")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .appFont(.callout)
                     .foregroundStyle(.primary)
                     .frame(width: 28, height: 28)
                     .background(FixedVisualPalette.controlFill(colorScheme), in: Circle())
@@ -190,12 +198,25 @@ struct CodexReaderGalleryView: View {
 
                 Divider()
 
+                if !snapshot.installation.isAvailable {
+                    Button(language.text("授权安装 AI Reader…", "Install AI Reader…")) {
+                        readerStore.requestInstallOrUpgrade()
+                    }
+                } else if snapshot.installation.needsRecommendedUpgrade {
+                    Button(language.text(
+                        "升级 AI Reader 至 v\(CodexReaderLocator.recommendedVersion)…",
+                        "Upgrade AI Reader to v\(CodexReaderLocator.recommendedVersion)…"
+                    )) {
+                        readerStore.requestInstallOrUpgrade()
+                    }
+                }
+
                 Button(language.text("刷新双端检测", "Refresh Status")) {
                     readerStore.refresh(forceReloadCatalog: true)
                 }
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.system(size: 12, weight: .semibold))
+                    .appFont(.callout)
                     .foregroundStyle(.primary)
                     .frame(width: 28, height: 28)
                     .background(FixedVisualPalette.controlFill(colorScheme), in: Circle())
@@ -214,18 +235,24 @@ struct CodexReaderGalleryView: View {
     }
 
     private var statusCapsule: some View {
-        let isWarning = !snapshot.installation.isAvailable || !snapshot.installation.supportsAntigravity
+        let needsInstallOrUpgrade = !snapshot.installation.isAvailable || snapshot.installation.needsRecommendedUpgrade
+        let isWarning = needsInstallOrUpgrade
         let dotColor: Color = {
             if isWarning { return FixedVisualPalette.statusWarning }
             return isAnyReadingModeLive ? FixedVisualPalette.statusSuccess : FixedVisualPalette.statusNeutral
         }()
+        let recommended = CodexReaderLocator.recommendedVersion
         let text: String = {
             if !snapshot.installation.isAvailable {
-                return language.text("未安装 AI Reader", "AI Reader Missing")
+                return language.text("未安装 AI Reader · 点击安装", "AI Reader Missing · Install")
             }
-            let ver = snapshot.installation.versionString.map { "v\($0)" } ?? "Reader"
+            let ver = (snapshot.installation.effectiveStartVersionString ?? snapshot.installation.versionString)
+                .map { "v\($0)" } ?? "Reader"
             if !snapshot.installation.supportsAntigravity {
-                return language.text("\(ver) · 升级至 v0.3.0 解锁 Antigravity", "\(ver) · Upgrade to v0.3.0 for Antigravity")
+                return language.text("\(ver) · 升级至 v\(recommended) 解锁 Antigravity", "\(ver) · Upgrade to v\(recommended)")
+            }
+            if snapshot.installation.needsRecommendedUpgrade {
+                return language.text("\(ver) · 可升级至 v\(recommended)", "\(ver) · Update to v\(recommended)")
             }
             let liveCount = snapshot.liveReaderClients.count
             if liveCount > 0 {
@@ -234,12 +261,12 @@ struct CodexReaderGalleryView: View {
             return language.text("AI Reader \(ver) · 共享主题就绪", "AI Reader \(ver) · Ready")
         }()
 
-        return HStack(spacing: 6) {
+        let badge = HStack(spacing: 6) {
             Circle()
                 .fill(dotColor)
                 .frame(width: 6.5, height: 6.5)
             Text(text)
-                .font(.system(size: 11, weight: .semibold))
+                .appFont(.footnoteMetric, design: .default)
                 .foregroundStyle(isWarning ? CodexReaderClientBadgeTone.warning.badgeTextColor(colorScheme) : .secondary)
                 .lineLimit(1)
         }
@@ -258,6 +285,19 @@ struct CodexReaderGalleryView: View {
                     lineWidth: 0.75
                 )
         )
+
+        return Group {
+            if needsInstallOrUpgrade {
+                Button {
+                    readerStore.requestInstallOrUpgrade()
+                } label: {
+                    badge
+                }
+                .buttonStyle(.plain)
+            } else {
+                badge
+            }
+        }
     }
 
     private var dualClientControlBar: some View {
@@ -316,11 +356,11 @@ struct CodexReaderGalleryView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(client.displayName)
-                        .font(.system(size: 12, weight: .semibold))
+                        .appFont(.bodyEmphasis)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     Text(pres.statusBadge)
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .appFont(.captionMetric, design: .default)
                         .foregroundStyle(pres.tone.badgeTextColor(colorScheme))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1.5)
@@ -328,7 +368,7 @@ struct CodexReaderGalleryView: View {
                         .lineLimit(1)
                 }
                 Text(pres.subtitle)
-                    .font(.system(size: 10, weight: .medium))
+                    .appFont(.footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -346,7 +386,7 @@ struct CodexReaderGalleryView: View {
                             .scaleEffect(0.68)
                     }
                     Text(pres.primaryButtonTitle)
-                        .font(.system(size: 11, weight: .semibold))
+                        .appFont(.calloutMetric, design: .default)
                         .lineLimit(1)
                 }
                 .foregroundStyle(pres.isUpgradeAction ? pres.tone.badgeTextColor(colorScheme) : Color.white)
@@ -398,7 +438,7 @@ struct CodexReaderGalleryView: View {
 
         return HStack(spacing: 8) {
             Text(hintText)
-                .font(.system(size: 10.5, weight: .medium))
+                .appFont(.footnote)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
 
@@ -422,7 +462,7 @@ struct CodexReaderGalleryView: View {
                             .fill(dotColor)
                             .frame(width: 5.5, height: 5.5)
                         Text(client.displayName)
-                            .font(.system(size: 10, weight: .semibold))
+                            .appFont(.captionMetric, design: .default)
                             .foregroundStyle(isSynced ? .primary : .secondary)
                     }
                     .padding(.horizontal, 7)
@@ -464,7 +504,7 @@ struct CodexReaderGalleryView: View {
                             "macOS · 支持 Codex 与 Antigravity 独立客户端（不含 Antigravity IDE）",
                             "macOS · Supports Codex & Antigravity standalone apps (not Antigravity IDE)"
                         ))
-                        .font(.system(size: 10.5, weight: .medium))
+                        .appFont(.footnote)
                         .opacity(0.78)
                     }
                     .foregroundStyle(colorScheme == .dark ? Color(red: 0.91, green: 0.93, blue: 0.86) : Color(red: 0.13, green: 0.24, blue: 0.23))
@@ -478,12 +518,12 @@ struct CodexReaderGalleryView: View {
                         "在终端安装后点击「重新检测」，即可在此统一预览全部 7 套东方书笺样式，并在 Codex 与 Antigravity 阅读模式间共享热切换。",
                         "Install in Terminal and click Re-check to preview all 7 reading themes and switch live across Codex and Antigravity."
                     ))
-                    .font(.system(size: 12))
+                    .appFont(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
                     Text(CodexReaderLocator.installCommand)
-                        .font(.system(size: 11, design: .monospaced))
+                        .appFont(.callout, design: .monospaced)
                         .textSelection(.enabled)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
@@ -499,10 +539,10 @@ struct CodexReaderGalleryView: View {
 
                     HStack(spacing: 8) {
                         Button {
-                            readerStore.copyInstallCommand()
+                            readerStore.requestInstallOrUpgrade()
                         } label: {
-                            Label(language.text("复制命令", "Copy Command"), systemImage: "doc.on.doc")
-                                .font(.system(size: 11.5, weight: .semibold))
+                            Label(language.text("授权在终端安装…", "Install in Terminal…"), systemImage: "terminal.fill")
+                                .appFont(.calloutMetric, design: .default)
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 12)
                                 .frame(height: 29)
@@ -511,10 +551,22 @@ struct CodexReaderGalleryView: View {
                         .buttonStyle(.plain)
 
                         Button {
+                            readerStore.copyInstallCommand()
+                        } label: {
+                            Label(language.text("复制命令", "Copy Command"), systemImage: "doc.on.doc")
+                                .appFont(.callout)
+                                .padding(.horizontal, 11)
+                                .frame(height: 29)
+                                .background(FixedVisualPalette.controlFill(colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(FixedVisualPalette.controlStroke(colorScheme), lineWidth: 0.75))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
                             readerStore.refresh(forceReloadCatalog: true)
                         } label: {
                             Text(language.text("重新检测", "Re-check"))
-                                .font(.system(size: 11.5, weight: .semibold))
+                                .appFont(.callout)
                                 .padding(.horizontal, 11)
                                 .frame(height: 29)
                                 .background(FixedVisualPalette.controlFill(colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -691,7 +743,7 @@ struct CodexReaderGalleryView: View {
                                     : language.text("切到深色样张", "Dark Specimen"),
                                 systemImage: previewDarkPaper ? "sun.max" : "moon"
                             )
-                            .font(.system(size: 11, weight: .semibold))
+                            .appFont(.callout)
                             .foregroundStyle(palette.ink.swiftUIColor)
                             .padding(.horizontal, 10)
                             .frame(height: 27)
@@ -710,7 +762,7 @@ struct CodexReaderGalleryView: View {
                             readerStore.perform(intent: .tapSharedThemeCard(themeID: targetID))
                         } label: {
                             Text(lightboxActionTitle(for: theme, isCurrentLive: isCurrentLive, isCurrentDefault: isCurrentDefault))
-                                .font(.system(size: 11.5, weight: .semibold))
+                                .appFont(.calloutMetric, design: .default)
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 14)
                                 .frame(height: 28)
@@ -759,7 +811,7 @@ struct CodexReaderGalleryView: View {
                 .fill(toast.isError ? FixedVisualPalette.statusWarning : FixedVisualPalette.statusSuccess)
                 .frame(width: 6.5, height: 6.5)
             Text(toast.message)
-                .font(.system(size: 11.5, weight: .semibold))
+                .appFont(.calloutMetric, design: .default)
                 .foregroundStyle(.white)
                 .lineLimit(2)
         }
@@ -819,7 +871,7 @@ private struct CodexReaderFolioCard: View {
                     .overlay(alignment: .topLeading) {
                         if !theme.isBuiltIn {
                             Text(language.text("自定义", "Custom"))
-                                .font(.system(size: 8.5, weight: .semibold))
+                                .appFont(.caption)
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)

@@ -18,6 +18,7 @@ struct CodexReaderLocator {
     static let antigravityBundleIdentifier = CodexReaderClient.antigravity.bundleIdentifier
     static let minimumAntigravityReaderVersion = "0.3.0"
     static let minimumWebEditorVersion = "0.3.0"
+    static let recommendedVersion = "0.3.1"
     static let installCommand = "npm install -g @easyuseai/codex-md-reader@latest"
 
     let homeDirectory: URL

@@ -756,6 +756,107 @@ enum CodexReaderSelfTest {
             "loopback URL extractor failed"
         )
 
+        // 6. Recommended Reader upgrade gating & ExternalToolInstallService scripts / suppression
+        do {
+            let installUnavailable: CodexReaderInstallation = .unavailable
+            expect(!installUnavailable.needsRecommendedUpgrade, ".unavailable should be install, not upgrade")
+            expect(installV021.needsRecommendedUpgrade, "v0.2.1 without newer global must need recommended upgrade")
+
+            let installV030Only: CodexReaderInstallation = .initialized(
+                readerScriptURL: URL(fileURLWithPath: "/tmp/reader"),
+                runtimeDirectoryURL: URL(fileURLWithPath: "/tmp/.reader"),
+                swatchesHTMLURL: nil,
+                version: "0.3.0",
+                supportsAntigravity: true,
+                supportsWebEditor: true,
+                newerGlobalCLIURL: nil,
+                newerGlobalNodeURL: nil,
+                newerGlobalVersion: nil,
+                newerGlobalSupportsAntigravity: false,
+                newerGlobalSupportsWebEditor: false
+            )
+            expect(installV030Only.needsRecommendedUpgrade, "v0.3.0 must recommend upgrading to \(CodexReaderLocator.recommendedVersion)")
+
+            let installV020WithGlobalV031: CodexReaderInstallation = .initialized(
+                readerScriptURL: URL(fileURLWithPath: "/tmp/reader"),
+                runtimeDirectoryURL: URL(fileURLWithPath: "/tmp/.reader"),
+                swatchesHTMLURL: nil,
+                version: "0.2.0",
+                supportsAntigravity: false,
+                supportsWebEditor: false,
+                newerGlobalCLIURL: URL(fileURLWithPath: "/usr/local/bin/cmr"),
+                newerGlobalNodeURL: URL(fileURLWithPath: "/usr/local/bin/node"),
+                newerGlobalVersion: CodexReaderLocator.recommendedVersion,
+                newerGlobalSupportsAntigravity: true,
+                newerGlobalSupportsWebEditor: true
+            )
+            expect(!installV020WithGlobalV031.needsRecommendedUpgrade, "v0.2.0 runtime backed by v0.3.1 global CLI must NOT nag to upgrade")
+
+            let agyScript = ExternalToolInstallService.renderTerminalScript(for: .antigravityCLI)
+            expect(agyScript.hasPrefix("#!/bin/zsh\n"), "agy install script must target /bin/zsh")
+            expect(agyScript.contains("trap 'rm -f \"$0\"' EXIT"), "agy script must self-clean on exit")
+            expect(agyScript.contains(ExternalToolInstallService.agyCLIInstallCommand), "agy script must embed official install command")
+            expect(agyScript.contains("\"$AGY_BIN\""), "agy script must launch agy for interactive OAuth login")
+
+            let readerScript = ExternalToolInstallService.renderTerminalScript(
+                for: .codexReader(isUpgrade: true, currentVersion: "0.2.0")
+            )
+            expect(readerScript.contains(CodexReaderLocator.installCommand), "reader script must run official npm install -g command")
+            expect(readerScript.contains("nvm.sh"), "reader script must load nvm if present")
+            expect(readerScript.contains("command -v npm"), "reader script must check npm availability")
+
+            let scriptDir = fm.temporaryDirectory.appendingPathComponent("codexu-script-test-\(UUID().uuidString)", isDirectory: true)
+            defer { try? fm.removeItem(at: scriptDir) }
+            let writtenURL = try ExternalToolInstallService.writeTemporaryCommandScript(
+                for: .antigravityCLI,
+                directory: scriptDir
+            )
+            let attrs = try fm.attributesOfItem(atPath: writtenURL.path)
+            let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
+            expect((perms & 0o777) == 0o700, "temporary .command script must have 0700 permissions (got \(String(perms & 0o777, radix: 8)))")
+
+            ExternalToolInstallService.resetSessionStateForTests()
+            let promptSuite = "codexU.toolPromptSelfTest.\(UUID().uuidString)"
+            let promptDefaults = UserDefaults(suiteName: promptSuite) ?? .standard
+            defer {
+                promptDefaults.removePersistentDomain(forName: promptSuite)
+                ExternalToolInstallService.resetSessionStateForTests()
+            }
+            let agyTool = ExternalInstallableTool.antigravityCLI
+            let readerTool = ExternalInstallableTool.codexReader(isUpgrade: true, currentVersion: "0.2.0")
+            expect(ExternalToolInstallService.shouldShowAutomaticPrompt(for: agyTool, defaults: promptDefaults),
+                   "fresh agy tool should allow automatic prompt")
+            ExternalToolInstallService.markAutomaticPromptShown(for: agyTool)
+            expect(!ExternalToolInstallService.shouldShowAutomaticPrompt(for: agyTool, defaults: promptDefaults),
+                   "agy tool must not auto-prompt twice in the same session")
+            ExternalToolInstallService.setSuppressed(true, for: readerTool, defaults: promptDefaults)
+            expect(!ExternalToolInstallService.shouldShowAutomaticPrompt(for: readerTool, defaults: promptDefaults),
+                   "suppressed reader upgrade must stay suppressed across sessions")
+            ExternalToolInstallService.markPendingRecheck(.codexReader)
+            expect(ExternalToolInstallService.consumePendingRecheck(.codexReader), "pending recheck should consume once")
+            expect(!ExternalToolInstallService.consumePendingRecheck(.codexReader), "pending recheck must not remain set after consume")
+
+            var presentedRequests: [ExternalInstallableTool] = []
+            let previousPresenter = ExternalToolInstallService.liquidGlassPresenter
+            defer { ExternalToolInstallService.liquidGlassPresenter = previousPresenter }
+            ExternalToolInstallService.liquidGlassPresenter = { req in
+                presentedRequests.append(req.tool)
+            }
+            let firstOutcome = ExternalToolInstallService.promptExplicit(tool: agyTool, language: .zh, defaults: promptDefaults)
+            expect(firstOutcome == .presented && presentedRequests == [agyTool],
+                   "explicit prompt should route through Liquid Glass presenter")
+            let reentrantOutcome = ExternalToolInstallService.promptExplicit(tool: readerTool, language: .zh, defaults: promptDefaults)
+            expect(reentrantOutcome == .suppressed && presentedRequests.count == 1,
+                   "reentrant prompt while Liquid Glass window is open must be suppressed")
+            ExternalToolInstallService.markPromptClosed()
+            let afterCloseOutcome = ExternalToolInstallService.promptExplicit(tool: readerTool, language: .zh, defaults: promptDefaults)
+            expect(afterCloseOutcome == .presented && presentedRequests.count == 2,
+                   "closing Liquid Glass prompt must allow subsequent prompts")
+            ExternalToolInstallService.markPromptClosed()
+        } catch {
+            failures.append("ExternalToolInstallService self-test threw: \(error)")
+        }
+
         if failures.isEmpty {
             print("CodexReader self-test passed")
             return true

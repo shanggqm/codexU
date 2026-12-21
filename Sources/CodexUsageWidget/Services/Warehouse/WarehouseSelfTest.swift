@@ -33,13 +33,15 @@ enum WarehouseSelfTest {
             try testClaudeNonPingPongReenqueueIsTodayPendingAndMsOnlyState5(root: root, expect: expect)
             try testOtherModelsAggregateNoLeakAndCrossDatelineTimezoneZeroWrite(root: root, expect: expect)
             try testExternalSSDSymlinkedSessionsAndCycleGuard(root: root, expect: expect)
+            try testCorruptBackoffExpiryAndSourceAccessUpgradeRecovery(root: root, expect: expect)
+            try testBackgroundBackfillConvergenceAndRuntimeInterleaving(root: root, expect: expect)
         } catch {
             failures.append("Unhandled test exception: \(error)")
             fputs("[FAIL] Unhandled exception: \(error)\n", stderr)
         }
 
         if failures.isEmpty {
-            print("Warehouse self-test passed (12 suites).")
+            print("Warehouse self-test passed (14 suites).")
             return true
         }
         fputs("Warehouse self-test failed with \(failures.count) failure(s).\n", stderr)
@@ -1444,5 +1446,169 @@ enum WarehouseSelfTest {
             secondDet.hotSources.isEmpty && secondDet.backfillSources.isEmpty && !secondDet.changed,
             "Unchanged symlinked SSD sources must stay quiet on subsequent diffIfStatChanged tick"
         )
+    }
+
+    // MARK: - 13. Corrupt Backoff Expiry & source_access_version Auto-Recovery
+
+    private static func testCorruptBackoffExpiryAndSourceAccessUpgradeRecovery(
+        root: URL,
+        expect: (@autoclosure () -> Bool, String) -> Void
+    ) throws {
+        let fm = FileManager.default
+        let home = root.appendingPathComponent("home-backoff", isDirectory: true)
+        let cache = root.appendingPathComponent("cache-backoff", isDirectory: true)
+        let logsDir = home.appendingPathComponent(".gemini/antigravity/brain/conv-recover/.system_generated/logs", isDirectory: true)
+        try fm.createDirectory(at: logsDir, withIntermediateDirectories: true)
+
+        let baseNow = Date()
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let t1 = iso.string(from: baseNow.addingTimeInterval(-3600))
+        let transcriptURL = logsDir.appendingPathComponent("transcript.jsonl")
+        let validLine = "{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"\(t1)\",\"model\":\"gemini-4-neon-high\",\"input_tokens\":800,\"cache_read_tokens\":200,\"output_tokens\":100}\n"
+        try Data(validLine.utf8).write(to: transcriptURL)
+
+        let ctx = makeContext(home: home, cache: cache, now: baseNow)
+        let initial = try WarehouseScheduler.runBoundedSync(context: ctx, deadlineSeconds: 8, mode: .dailyReconcile)
+        expect(initial.antigravity?.lifetimeTokens == 1100, "Initial Antigravity sync must ingest 1100 tokens")
+
+        let warehouseDir = WarehouseStore.warehouseDirectory(context: ctx)
+        let detector = WarehouseChangeDetector()
+
+        // 13a. Simulate a stuck corrupt_backoff cursor from a prior transient EPERM/ELOOP failure
+        let futureRetryMs = Int64(baseNow.timeIntervalSince1970 * 1000) + 60_000
+        do {
+            let store = try WarehouseStore(directory: warehouseDir)
+            try store.transaction {
+                try store.execute(
+                    """
+                    UPDATE source_cursor
+                    SET status = 'corrupt_backoff', fail_count = 2, retry_after_ms = ?, needs_rebuild = 0
+                    WHERE runtime = 'antigravity' AND logical_id = 'conv-recover'
+                    """,
+                    [.integer(futureRetryMs)]
+                )
+            }
+            let known = try store.allCursorDigests()
+            let baseDet = try detector.detect(context: ctx, previous: WarehouseStatFingerprint(), knownCursors: known, mode: .diffIfStatChanged)
+            // Before retry_after_ms expires, unchanged source must NOT be re-queued on diffIfStatChanged
+            let stillBackedOff = try detector.detect(context: ctx, previous: baseDet.newFingerprint, knownCursors: known, mode: .diffIfStatChanged)
+            expect(
+                stillBackedOff.hotSources.isEmpty && stillBackedOff.backfillSources.isEmpty,
+                "Active corrupt_backoff before retry_after_ms must wait until expiry"
+            )
+
+            // After retry_after_ms expires, diffIfStatChanged MUST re-queue even when file stamp is unchanged
+            let expiredCtx = makeContext(home: home, cache: cache, now: baseNow.addingTimeInterval(120))
+            let afterExpiry = try detector.detect(context: expiredCtx, previous: baseDet.newFingerprint, knownCursors: known, mode: .diffIfStatChanged)
+            let requeued = (afterExpiry.hotSources + afterExpiry.backfillSources).contains {
+                $0.runtime == "antigravity" && $0.logicalID == "conv-recover"
+            }
+            expect(requeued, "Expired corrupt_backoff cursor must be re-queued automatically on diffIfStatChanged")
+
+            // 13b. Simulate upgrade from older source_access_version (v5 -> v6)
+            try store.transaction {
+                try store.setMeta("source_access_version", value: "5")
+                try store.setMeta("last_reconcile_day", value: ctx.statistics.dayKey(for: baseNow))
+            }
+        }
+
+        // Re-opening WarehouseStore must auto-reset corrupt_backoff -> pending and clear last_reconcile_day
+        let upgradedStore = try WarehouseStore(directory: warehouseDir)
+        let upgradedCursor = try upgradedStore.loadCursor(runtime: "antigravity", logicalID: "conv-recover")
+        expect(upgradedCursor?.status == "pending", "source_access_version upgrade must reset corrupt_backoff to pending")
+        expect(upgradedCursor?.failCount == 0 && upgradedCursor?.retryAfterMs == 0, "source_access_version upgrade must clear fail_count and retry_after_ms")
+        let upgradedReconcileDay = try upgradedStore.meta("last_reconcile_day")
+        let upgradedAccessVersion = try upgradedStore.meta("source_access_version")
+        expect(upgradedReconcileDay == nil, "source_access_version upgrade must clear last_reconcile_day")
+        expect(upgradedAccessVersion == String(UsageSourceAccess.readerVersion),
+               "source_access_version meta must be updated to current readerVersion")
+    }
+
+    // MARK: - 14. Background Backfill Convergence & Multi-Runtime Interleaving
+
+    private static func testBackgroundBackfillConvergenceAndRuntimeInterleaving(
+        root: URL,
+        expect: (@autoclosure () -> Bool, String) -> Void
+    ) throws {
+        // 14a. interleaveBackfillByRuntime must prevent hundreds of newer Codex sessions from starving Antigravity
+        var mixed: [DiscoveredSourceMeta] = []
+        for i in 0..<60 {
+            mixed.append(DiscoveredSourceMeta(
+                runtime: "codex", logicalID: "codex-\(i)", rawLocator: "/tmp/c-\(i)", locatorRank: "c-\(i)",
+                threadModel: "gpt-5.4", projectPath: "/proj", projectKey: "k", projectName: "proj",
+                sourceKind: "main", automationID: nil, createdAtMs: 0, updatedAtMs: 10_000_000 - Int64(i) * 1000
+            ))
+        }
+        for i in 0..<5 {
+            mixed.append(DiscoveredSourceMeta(
+                runtime: "claude-code", logicalID: "claude-\(i)", rawLocator: "/tmp/cl-\(i)", locatorRank: "cl-\(i)",
+                threadModel: nil, projectPath: "/proj", projectKey: "k", projectName: "proj",
+                sourceKind: "main", automationID: nil, createdAtMs: 0, updatedAtMs: 5_000_000 - Int64(i) * 1000
+            ))
+        }
+        for i in 0..<5 {
+            mixed.append(DiscoveredSourceMeta(
+                runtime: "antigravity", logicalID: "agy-\(i)", rawLocator: "/tmp/ag-\(i)", locatorRank: "ag-\(i)",
+                threadModel: nil, projectPath: "/proj", projectKey: "k", projectName: "proj",
+                sourceKind: "main", automationID: nil, createdAtMs: 0, updatedAtMs: 1_000_000 - Int64(i) * 1000
+            ))
+        }
+        let interleaved = WarehouseChangeDetector.interleaveBackfillByRuntime(mixed, seedPerRuntime: 10)
+        expect(interleaved.count == mixed.count, "Interleaving must preserve exact source count")
+        let firstSix = interleaved.prefix(6).map(\.runtime)
+        expect(firstSix == ["codex", "claude-code", "antigravity", "codex", "claude-code", "antigravity"],
+               "Seed wave must round-robin across codex, claude-code, and antigravity (got \(firstSix))")
+
+        // 14b. WarehouseScheduler MUST still converge historical backfill even when window is hidden/unfocused
+        let fm = FileManager.default
+        let home = root.appendingPathComponent("home-bg-backfill", isDirectory: true)
+        let cache = root.appendingPathComponent("cache-bg-backfill", isDirectory: true)
+        let now = Date()
+        let twoDaysAgo = now.addingTimeInterval(-2 * 86_400)
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let oldTS = iso.string(from: twoDaysAgo)
+
+        for i in 0..<6 {
+            let logs = home.appendingPathComponent(".gemini/antigravity/brain/old-conv-\(i)/.system_generated/logs", isDirectory: true)
+            try fm.createDirectory(at: logs, withIntermediateDirectories: true)
+            let url = logs.appendingPathComponent("transcript.jsonl")
+            let line = "{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"\(oldTS)\",\"model\":\"gemini-4-neon-high\",\"input_tokens\":200,\"cache_read_tokens\":50,\"output_tokens\":50}\n"
+            try Data(line.utf8).write(to: url)
+            try fm.setAttributes([.modificationDate: twoDaysAgo], ofItemAtPath: url.path)
+        }
+
+        let ctx = makeContext(home: home, cache: cache, now: now)
+        let scheduler = WarehouseScheduler()
+        let done = DispatchSemaphore(value: 0)
+        var convergedTokens: Int64 = 0
+        var signaled = false
+
+        // Simulate unfocused/hidden window immediately at startup
+        scheduler.subscribeBatch(context: ctx, visibleScopes: [.antigravity]) { batch in
+            if batch.isFullyConverged,
+               let ag = batch.perRuntime.first(where: { $0.scope == .antigravity })?.local,
+               !signaled {
+                convergedTokens = ag.lifetimeTokens
+                signaled = true
+                done.signal()
+            }
+        }
+        scheduler.trigger(.visibilityChanged(false))
+
+        let waitRes = done.wait(timeout: .now() + 8)
+        let stopped = DispatchSemaphore(value: 0)
+        scheduler.stop { stopped.signal() }
+        _ = stopped.wait(timeout: .now() + 3)
+
+        expect(waitRes == .success, "Hidden/unfocused WarehouseScheduler must still converge historical backfill instead of stalling at 0 rows")
+        expect(convergedTokens == 1800, "Background-converged Antigravity backfill must yield 1800 tokens (got \(convergedTokens))")
+
+        // 14c. HomeLoadStatus label formats remaining backfill count
+        let status = HomeLoadStatus(phase: .ready, observedAt: now, hasDetails: true, isBackfilling: true, pendingBackfillSources: 123)
+        expect(status.label(.zh, kind: .local).contains("123"), "Ready backfilling status label should include remaining count")
+        let bgStatus = HomeLoadStatus(phase: .background, observedAt: nil, hasDetails: false, isBackfilling: true, pendingBackfillSources: 45)
+        expect(bgStatus.label(.en, kind: .local).contains("45"), "Background status label should include remaining count")
     }
 }

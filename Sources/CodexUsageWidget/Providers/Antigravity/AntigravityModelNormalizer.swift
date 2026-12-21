@@ -82,6 +82,106 @@ enum AntigravitySourceRoots {
         return roots
     }
 
+    /// Fast non-blocking check (`lstat`) for any Antigravity data root or symlinked root entry,
+    /// including symlinks whose external-drive target is currently unmounted or blocked by TCC.
+    static func hasAnyConfiguredRootEntry(home: URL) -> Bool {
+        for rel in relativePaths {
+            let candidate = home.appendingPathComponent(rel, isDirectory: true)
+            if SymlinkSafeFileSystem.entryExistsOrIsSymlink(atPath: candidate.path) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Inspects `~/.gemini/antigravity*` and `<root>/brain` (plus symlinked conversation dirs)
+    /// from a background queue to distinguish readable roots from TCC `EPERM` or dangling symlinks.
+    static func inspectPrimaryAccess(home: URL) -> DirectoryAccessState {
+        var firstDenied: DirectoryAccessState?
+        var firstDangling: DirectoryAccessState?
+        var firstAccessible: DirectoryAccessState?
+
+        for rel in relativePaths {
+            let candidate = home.appendingPathComponent(rel, isDirectory: true)
+            let rootState = SymlinkSafeFileSystem.inspectDirectoryAccess(
+                at: candidate,
+                stopAtAncestor: home,
+                verifyReadable: true
+            )
+            switch rootState {
+            case .accessible(let resolvedRoot):
+                let brainCandidate = resolvedRoot.appendingPathComponent("brain", isDirectory: true)
+                let brainState = SymlinkSafeFileSystem.inspectDirectoryAccess(
+                    at: brainCandidate,
+                    stopAtAncestor: resolvedRoot,
+                    verifyReadable: true
+                )
+                switch brainState {
+                case .accessible(let resolvedBrain):
+                    if let sampledFailure = sampleBlockedChildDirectory(in: resolvedBrain) {
+                        if case .permissionDenied = sampledFailure, firstDenied == nil {
+                            firstDenied = sampledFailure
+                        } else if case .danglingSymlink = sampledFailure, firstDangling == nil {
+                            firstDangling = sampledFailure
+                        }
+                    } else {
+                        return .accessible(resolvedURL: resolvedRoot)
+                    }
+                case .permissionDenied:
+                    if firstDenied == nil { firstDenied = brainState }
+                case .danglingSymlink:
+                    if firstDangling == nil { firstDangling = brainState }
+                case .missing:
+                    if firstAccessible == nil { firstAccessible = .accessible(resolvedURL: resolvedRoot) }
+                }
+            case .permissionDenied:
+                if firstDenied == nil { firstDenied = rootState }
+            case .danglingSymlink:
+                if firstDangling == nil { firstDangling = rootState }
+            case .missing:
+                continue
+            }
+        }
+
+        if let firstDenied { return firstDenied }
+        if let firstDangling { return firstDangling }
+        if let firstAccessible { return firstAccessible }
+        return .missing
+    }
+
+    private static func sampleBlockedChildDirectory(in brainURL: URL) -> DirectoryAccessState? {
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: brainURL,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+        var foundReadableDir = false
+        var firstDenied: DirectoryAccessState?
+        var firstDangling: DirectoryAccessState?
+        for entry in entries.prefix(32) {
+            let childState = SymlinkSafeFileSystem.inspectDirectoryAccess(
+                at: entry,
+                stopAtAncestor: brainURL,
+                verifyReadable: true
+            )
+            switch childState {
+            case .accessible:
+                foundReadableDir = true
+                return nil
+            case .permissionDenied:
+                if firstDenied == nil { firstDenied = childState }
+            case .danglingSymlink:
+                if firstDangling == nil { firstDangling = childState }
+            case .missing:
+                continue
+            }
+        }
+        if foundReadableDir { return nil }
+        return firstDenied ?? firstDangling
+    }
+
     static func primaryWorkspacePath(from rawJSON: String?) -> String {
         guard let rawJSON, let data = rawJSON.data(using: .utf8),
               let array = try? JSONSerialization.jsonObject(with: data) as? [String],

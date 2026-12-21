@@ -28,5 +28,7 @@
 	<string>13.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>codexU 需要读取存放在外接磁盘上的 Codex、Claude Code 与 Antigravity 本机会话目录，用于统计本机 Token 用量和任务状态。</string>
 </dict>
 </plist>

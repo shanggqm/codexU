@@ -1,8 +1,16 @@
 import Darwin
 import Foundation
+import SQLite3
 
 @_silgen_name("codexu_decode_zstd")
 private func decodeZstandard(_ input: Int32, _ output: Int32) -> Int32
+
+enum DirectoryAccessState: Equatable {
+    case accessible(resolvedURL: URL)
+    case permissionDenied(targetPath: String)
+    case danglingSymlink(targetPath: String)
+    case missing
+}
 
 /// Symlink-aware read-only filesystem helpers for user session sources that may live on external
 /// volumes (e.g. `~/.codex/sessions`, `~/.claude/projects`, `~/.gemini/antigravity` symlinked to
@@ -35,10 +43,120 @@ enum SymlinkSafeFileSystem {
         return info
     }
 
+    /// Non-blocking O(1) presence check that uses `lstat(2)` so a symlink pointing to an external
+    /// volume is still recognized without triggering a removable-volume mount/TCC stall on the main thread.
+    static func entryExistsOrIsSymlink(atPath path: String) -> Bool {
+        var info = stat()
+        if Darwin.lstat(path, &info) == 0 {
+            return true
+        }
+        let err = errno
+        return err == EPERM || err == EACCES
+    }
+
+    static func readSymlinkTarget(atPath path: String) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
+        let length = Darwin.readlink(path, &buffer, Int(PATH_MAX))
+        guard length > 0 else { return nil }
+        buffer[length] = 0
+        return String(cString: buffer)
+    }
+
+    /// Resolves any symlink on `url` or its ancestor components (stopping at `stopAtAncestor`) to
+    /// report the intended target path even when that target is unmounted or blocked by macOS TCC.
+    static func intendedSymlinkTarget(for url: URL, stopAtAncestor: URL? = nil) -> String? {
+        let stdURL = url.standardizedFileURL
+        let stopPath = stopAtAncestor?.standardizedFileURL.path
+        var current = stdURL
+        var trailingComponents: [String] = []
+        for _ in 0..<6 {
+            let path = current.path
+            var lst = stat()
+            if Darwin.lstat(path, &lst) == 0, (lst.st_mode & S_IFMT) == S_IFLNK,
+               let rawTarget = readSymlinkTarget(atPath: path) {
+                var targetURL: URL
+                if rawTarget.hasPrefix("/") {
+                    targetURL = URL(fileURLWithPath: rawTarget)
+                } else {
+                    targetURL = current.deletingLastPathComponent().appendingPathComponent(rawTarget)
+                }
+                for component in trailingComponents.reversed() {
+                    targetURL.appendPathComponent(component)
+                }
+                return targetURL.standardizedFileURL.path
+            }
+            if let stopPath, path == stopPath { break }
+            let parent = current.deletingLastPathComponent()
+            if parent.path == path || path == "/" { break }
+            trailingComponents.append(current.lastPathComponent)
+            current = parent
+        }
+        return nil
+    }
+
+    static func canonicalDirectoryURL(at url: URL) -> URL? {
+        guard statDirectory(atPath: url.path) != nil else { return nil }
+        let foundationResolved = url.resolvingSymlinksInPath().standardizedFileURL
+        if statDirectory(atPath: foundationResolved.path) != nil {
+            return foundationResolved
+        }
+        if let cPath = Darwin.realpath(url.path, nil) {
+            defer { Darwin.free(cPath) }
+            let resolved = URL(fileURLWithPath: String(cString: cPath), isDirectory: true).standardizedFileURL
+            if statDirectory(atPath: resolved.path) != nil {
+                return resolved
+            }
+        }
+        return url.standardizedFileURL
+    }
+
     static func resolvedDirectoryURL(at url: URL) -> URL? {
-        let resolved = url.resolvingSymlinksInPath().standardizedFileURL
-        guard statDirectory(atPath: resolved.path) != nil else { return nil }
-        return resolved
+        canonicalDirectoryURL(at: url)
+    }
+
+    /// Inspects directory access with explicit differentiation between TCC/POSIX permission denial
+    /// (`EPERM`/`EACCES`), broken/unmounted symlinks, and genuinely absent paths.
+    /// Call with `verifyReadable: true` ONLY from a background queue so any macOS removable-volume
+    /// consent prompt never blocks the UI thread.
+    static func inspectDirectoryAccess(
+        at url: URL,
+        stopAtAncestor: URL? = nil,
+        verifyReadable: Bool = true
+    ) -> DirectoryAccessState {
+        let symlinkTarget = intendedSymlinkTarget(for: url, stopAtAncestor: stopAtAncestor)
+        var st = stat()
+        if Darwin.fstatat(AT_FDCWD, url.path, &st, 0) != 0 {
+            let err = errno
+            if err == EPERM || err == EACCES {
+                return .permissionDenied(targetPath: symlinkTarget ?? url.path)
+            }
+            if let symlinkTarget {
+                return .danglingSymlink(targetPath: symlinkTarget)
+            }
+            return .missing
+        }
+        guard (st.st_mode & S_IFMT) == S_IFDIR else {
+            if let symlinkTarget {
+                return .danglingSymlink(targetPath: symlinkTarget)
+            }
+            return .missing
+        }
+        let resolved = canonicalDirectoryURL(at: url) ?? url.resolvingSymlinksInPath().standardizedFileURL
+        guard verifyReadable else {
+            return .accessible(resolvedURL: resolved)
+        }
+        guard let dir = Darwin.opendir(resolved.path) else {
+            let err = errno
+            if err == EPERM || err == EACCES {
+                return .permissionDenied(targetPath: symlinkTarget ?? resolved.path)
+            }
+            if let symlinkTarget {
+                return .danglingSymlink(targetPath: symlinkTarget)
+            }
+            return .missing
+        }
+        Darwin.closedir(dir)
+        return .accessible(resolvedURL: resolved)
     }
 
     @discardableResult
@@ -129,10 +247,222 @@ enum SymlinkSafeFileSystem {
     }
 }
 
+enum RuntimeSourceAccessInspector {
+    /// Background-safe probe for local session directories across all runtimes.
+    /// Running `opendir(3)` from the main app's background queue ensures macOS TCC prompts
+    /// for removable volumes (`NSRemovableVolumesUsageDescription`) cleanly on first access
+    /// and surfaces explicit permission/mount failures instead of silently showing empty data.
+    static func inspectAll(home: URL) -> [RuntimeScope: DirectoryAccessState] {
+        [
+            .codex: inspectCodex(home: home),
+            .claudeCode: inspectClaude(home: home),
+            .antigravity: AntigravitySourceRoots.inspectPrimaryAccess(home: home)
+        ]
+    }
+
+    static func inspectCodex(home: URL) -> DirectoryAccessState {
+        let sessions = home.appendingPathComponent(".codex/sessions", isDirectory: true)
+        let sessionsState = SymlinkSafeFileSystem.inspectDirectoryAccess(
+            at: sessions, stopAtAncestor: home, verifyReadable: true
+        )
+        switch sessionsState {
+        case .accessible, .permissionDenied, .danglingSymlink:
+            return sessionsState
+        case .missing:
+            return SymlinkSafeFileSystem.inspectDirectoryAccess(
+                at: home.appendingPathComponent(".codex", isDirectory: true),
+                stopAtAncestor: home,
+                verifyReadable: true
+            )
+        }
+    }
+
+    static func inspectClaude(home: URL) -> DirectoryAccessState {
+        let projects = home.appendingPathComponent(".claude/projects", isDirectory: true)
+        let projectsState = SymlinkSafeFileSystem.inspectDirectoryAccess(
+            at: projects, stopAtAncestor: home, verifyReadable: true
+        )
+        switch projectsState {
+        case .accessible, .permissionDenied, .danglingSymlink:
+            return projectsState
+        case .missing:
+            return SymlinkSafeFileSystem.inspectDirectoryAccess(
+                at: home.appendingPathComponent(".claude", isDirectory: true),
+                stopAtAncestor: home,
+                verifyReadable: true
+            )
+        }
+    }
+}
+
+/// Read-only, privacy-safe source & symlink diagnostic command (`codexU --diagnose-sources`).
+/// Reports only paths, symlink targets, access states, and aggregate counts — never prompts or bodies.
+enum SourceDiagnosticsCommand {
+    static func run() -> Int32 {
+        let context = RuntimeLoadContext.live()
+        let home = context.homeDirectory
+        let fm = FileManager.default
+        let accessAll = RuntimeSourceAccessInspector.inspectAll(home: home)
+        let detected = RuntimeAvailabilityDetector.detect(homeDirectory: home)
+        let agyCLI = AntigravityExecutableLocator.resolve(homeDirectory: home)
+
+        func accessDict(_ state: DirectoryAccessState) -> [String: Any] {
+            switch state {
+            case .accessible(let resolved):
+                return ["state": "accessible", "resolvedPath": resolved.path]
+            case .permissionDenied(let target):
+                return ["state": "permissionDenied", "targetPath": target]
+            case .danglingSymlink(let target):
+                return ["state": "danglingSymlink", "targetPath": target]
+            case .missing:
+                return ["state": "missing"]
+            }
+        }
+
+        var agyCandidates: [[String: Any]] = []
+        for rel in AntigravitySourceRoots.relativePaths {
+            let candidate = home.appendingPathComponent(rel, isDirectory: true)
+            let state = SymlinkSafeFileSystem.inspectDirectoryAccess(
+                at: candidate, stopAtAncestor: home, verifyReadable: true
+            )
+            var entry: [String: Any] = [
+                "relativePath": rel,
+                "lstatEntry": SymlinkSafeFileSystem.entryExistsOrIsSymlink(atPath: candidate.path),
+                "access": accessDict(state)
+            ]
+            if let symlinkTarget = SymlinkSafeFileSystem.intendedSymlinkTarget(for: candidate, stopAtAncestor: home) {
+                entry["intendedSymlinkTarget"] = symlinkTarget
+            }
+            if case .accessible(let resolvedRoot) = state {
+                let brainURL = resolvedRoot.appendingPathComponent("brain", isDirectory: true)
+                let brainState = SymlinkSafeFileSystem.inspectDirectoryAccess(
+                    at: brainURL, stopAtAncestor: resolvedRoot, verifyReadable: true
+                )
+                entry["brainAccess"] = accessDict(brainState)
+                if case .accessible(let resolvedBrain) = brainState,
+                   let convDirs = try? fm.contentsOfDirectory(
+                       at: resolvedBrain,
+                       includingPropertiesForKeys: nil,
+                       options: [.skipsHiddenFiles]
+                   ) {
+                    var readableDirs = 0
+                    var compactCount = 0
+                    var fullOnlyCount = 0
+                    for convDir in convDirs {
+                        guard let resolvedConv = SymlinkSafeFileSystem.resolvedDirectoryURL(at: convDir) else { continue }
+                        readableDirs += 1
+                        let logs = resolvedConv
+                            .appendingPathComponent(".system_generated", isDirectory: true)
+                            .appendingPathComponent("logs", isDirectory: true)
+                        let compact = logs.appendingPathComponent("transcript.jsonl")
+                        if let st = SymlinkSafeFileSystem.statRegularFile(atPath: compact.path), st.st_size > 0 {
+                            compactCount += 1
+                        } else {
+                            let full = logs.appendingPathComponent("transcript_full.jsonl")
+                            if let st = SymlinkSafeFileSystem.statRegularFile(atPath: full.path), st.st_size > 0 {
+                                fullOnlyCount += 1
+                            }
+                        }
+                    }
+                    entry["brainEntryCount"] = convDirs.count
+                    entry["brainReadableDirCount"] = readableDirs
+                    entry["compactTranscriptCount"] = compactCount
+                    entry["fullOnlyTranscriptCount"] = fullOnlyCount
+                }
+
+                let summaryDB = resolvedRoot.appendingPathComponent("conversation_summaries.db").resolvingSymlinksInPath()
+                let hasSummaryDB = SymlinkSafeFileSystem.statRegularFile(atPath: summaryDB.path) != nil
+                entry["summaryDBExists"] = hasSummaryDB
+                if hasSummaryDB {
+                    entry["summaryDBRowCount"] = countSQLiteRows(
+                        atPath: summaryDB.path,
+                        sql: "SELECT COUNT(*) FROM conversation_summaries"
+                    ) ?? -1
+                }
+            }
+            agyCandidates.append(entry)
+        }
+
+        let warehouseDB = WarehouseStore.warehouseDirectory(context: context)
+            .appendingPathComponent(WarehouseStore.databaseFileName)
+        let cursorSummary = readWarehouseCursorCounts(atPath: warehouseDB.path)
+        let hasRemovableVolumesDesc = Bundle.main.object(forInfoDictionaryKey: "NSRemovableVolumesUsageDescription") != nil
+
+        let payload: [String: Any] = [
+            "homeDirectory": home.path,
+            "bundleIdentifier": Bundle.main.bundleIdentifier ?? "",
+            "hasRemovableVolumesUsageDescription": hasRemovableVolumesDesc,
+            "detectedRuntimes": detected.map(\.runtimeId),
+            "runtimeAccess": [
+                "codex": accessDict(accessAll[.codex] ?? .missing),
+                "claude-code": accessDict(accessAll[.claudeCode] ?? .missing),
+                "antigravity": accessDict(accessAll[.antigravity] ?? .missing)
+            ],
+            "antigravity": [
+                "cliPath": agyCLI?.executableURL.path ?? NSNull(),
+                "systemAppExists": fm.fileExists(atPath: "/Applications/Antigravity.app"),
+                "userAppExists": fm.fileExists(atPath: home.appendingPathComponent("Applications/Antigravity.app").path),
+                "appSupportExists": fm.fileExists(atPath: home.appendingPathComponent("Library/Application Support/Antigravity").path),
+                "candidates": agyCandidates
+            ],
+            "warehouse": [
+                "databaseExists": fm.fileExists(atPath: warehouseDB.path),
+                "cursorCounts": cursorSummary
+            ]
+        ]
+
+        if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]),
+           let text = String(data: data, encoding: .utf8) {
+            print(text)
+            return 0
+        }
+        return 1
+    }
+
+    private static func countSQLiteRows(atPath path: String, sql: String) -> Int64? {
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
+              let db else {
+            if let db { sqlite3_close(db) }
+            return nil
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 100)
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return sqlite3_column_int64(stmt, 0)
+    }
+
+    private static func readWarehouseCursorCounts(atPath path: String) -> [String: Int64] {
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
+              let db else {
+            if let db { sqlite3_close(db) }
+            return [:]
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 100)
+        var stmt: OpaquePointer?
+        let sql = "SELECT runtime, status, COUNT(*) FROM source_cursor GROUP BY runtime, status"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [:] }
+        defer { sqlite3_finalize(stmt) }
+        var counts: [String: Int64] = [:]
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let rPtr = sqlite3_column_text(stmt, 0),
+                  let sPtr = sqlite3_column_text(stmt, 1) else { continue }
+            let key = "\(String(cString: rPtr)):\(String(cString: sPtr))"
+            counts[key] = sqlite3_column_int64(stmt, 2)
+        }
+        return counts
+    }
+}
+
 /// Used only inside a serial isolated parser process. One anonymous decoded file per reader;
 /// no decoded transcript path, body, or decompressor state is persisted in the index.
 enum UsageSourceAccess {
-    static let readerVersion = 5
+    static let readerVersion = 6
     private struct Decoded {
         let url: URL
         let original: URL

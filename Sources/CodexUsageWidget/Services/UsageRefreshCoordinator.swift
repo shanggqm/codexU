@@ -434,10 +434,15 @@ final class UsageRefreshCoordinator {
                     historyError: nil,
                     isTodayPending: batch.isTodayPending,
                     missingSources: batch.leadershipMissingSources,
-                    isBackfilling: !batch.isFullyConverged
+                    isBackfilling: !batch.isFullyConverged,
+                    pendingBackfillSources: batch.pendingBackfillSources
                 )
             } else if !batch.isFullyConverged && statuses[leadershipKey]?.observedAt == nil {
-                statuses[leadershipKey, default: HomeLoadStatus()].phase = .background
+                var st = statuses[leadershipKey, default: HomeLoadStatus()]
+                st.phase = .background
+                st.isBackfilling = true
+                st.pendingBackfillSources = batch.pendingBackfillSources
+                statuses[leadershipKey] = st
             }
         }
 
@@ -486,10 +491,15 @@ final class UsageRefreshCoordinator {
                 historyError: nil,
                 isTodayPending: pub.isTodayPending,
                 missingSources: pub.coverage.missingSources + pub.coverage.corruptSources,
-                isBackfilling: !pub.isFullyConverged
+                isBackfilling: !pub.isFullyConverged,
+                pendingBackfillSources: pub.pendingBackfillSources
             )
         } else if !pub.isFullyConverged {
-            statuses[key, default: HomeLoadStatus()].phase = .background
+            var st = statuses[key, default: HomeLoadStatus()]
+            st.phase = .background
+            st.isBackfilling = true
+            st.pendingBackfillSources = pub.pendingBackfillSources
+            statuses[key] = st
         } else if statuses[key]?.observedAt == nil {
             statuses[key] = HomeLoadStatus(phase: .unavailable, observedAt: nil, hasDetails: true)
         }

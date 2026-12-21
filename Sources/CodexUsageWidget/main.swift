@@ -538,6 +538,8 @@ struct DiagnosticItem: Identifiable {
     let detail: String
     let systemName: String
     let tint: Color
+    var actionTitle: String? = nil
+    var action: (() -> Void)? = nil
 }
 
 private struct SessionUsageSource {
@@ -785,6 +787,7 @@ final class UsageStore: ObservableObject {
     @Published private(set) var inferenceFocusRequest: InferenceFocusRequest?
     @Published private(set) var antigravityCLIInfo: AntigravityCLIInfo?
     @Published private(set) var hasCheckedAntigravityCLI = false
+    @Published private(set) var runtimeSourceAccess: [RuntimeScope: DirectoryAccessState] = [:]
 
     private(set) var lastConcreteRuntimeScope: RuntimeScope = .codex
     var onSelectedViewScopeChanged: ((RuntimeViewScope) -> Void)?
@@ -813,6 +816,7 @@ final class UsageStore: ObservableObject {
     private var statisticsFeedbackTimer: Timer?
     private var hasStarted = false
     private var isMainWindowActive = false
+    private var isMainWindowVisible = false
     private var isTaskBoardSelected = false
     private var lastFullRefreshCompletedAt: Date?
     private var lastFailedQuotaRetryAt: Date?
@@ -1011,6 +1015,7 @@ final class UsageStore: ObservableObject {
         guard !hasStarted else { return }
         hasStarted = true
         homeCoordinator.start(context: RuntimeLoadContext.live(statisticsPreference: statisticsPreference))
+        homeCoordinator.setWindowVisible(isMainWindowVisible)
         lastFullRefreshCompletedAt = Date()
         refreshAntigravityCLIStatus()
         codexTaskClient.start(reason: .startup)
@@ -1131,17 +1136,57 @@ final class UsageStore: ObservableObject {
         }
     }
 
+    func recheckAntigravityCLIOnAppActivate() {
+        guard hasStarted else { return }
+        let shouldRecheck = ExternalToolInstallService.consumePendingRecheck(.antigravityCLI)
+            || (antigravityCLIInfo == nil && visibleRuntimeScopes.contains(.antigravity))
+        guard shouldRecheck else { return }
+        refreshAntigravityCLIStatus()
+    }
+
     private func refreshAntigravityCLIStatus() {
         let context = RuntimeLoadContext.live(statisticsPreference: statisticsPreference)
         let home = context.homeDirectory
         DispatchQueue.global(qos: .utility).async { [weak self] in
+            let startedAt = ProcessInfo.processInfo.systemUptime
+            let accessMap = RuntimeSourceAccessInspector.inspectAll(home: home)
+            let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
             let info = AntigravityExecutableLocator.resolve(homeDirectory: home)
             let detected = RuntimeAvailabilityDetector.detect(homeDirectory: home)
             DispatchQueue.main.async {
                 guard let self else { return }
+                let previousAccess = self.runtimeSourceAccess
+                let previousCLI = self.antigravityCLIInfo
+                self.runtimeSourceAccess = accessMap
                 self.antigravityCLIInfo = info
                 self.hasCheckedAntigravityCLI = true
                 self.onDetectedRuntimesRefreshed?(detected)
+
+                if previousCLI == nil && info != nil {
+                    self.homeCoordinator.refresh(
+                        context: RuntimeLoadContext.live(statisticsPreference: self.statisticsPreference),
+                        fastScopes: [.antigravity]
+                    )
+                }
+
+                func isAccessible(_ state: DirectoryAccessState?) -> Bool {
+                    if case .accessible = state { return true }
+                    return false
+                }
+                let newlyAccessibleScopes = RuntimeScope.allCases.filter { scope in
+                    guard isAccessible(accessMap[scope]) else { return false }
+                    if let prev = previousAccess[scope] {
+                        return !isAccessible(prev)
+                    }
+                    // If the initial opendir waited on a macOS removable-volume TCC prompt, re-trigger ingest.
+                    return elapsed >= 0.5 && self.homeStatus(scope: scope, kind: .local).phase == .unavailable
+                }
+                if !newlyAccessibleScopes.isEmpty {
+                    WarehouseScheduler.shared.trigger(.manualRefresh)
+                    for scope in newlyAccessibleScopes {
+                        self.homeCoordinator.refreshTasks(scope: scope)
+                    }
+                }
             }
         }
     }
@@ -1326,12 +1371,18 @@ final class UsageStore: ObservableObject {
         }
     }
 
+    func setMainWindowVisibleOnScreen(_ isVisible: Bool) {
+        guard isMainWindowVisible != isVisible else { return }
+        isMainWindowVisible = isVisible
+        guard hasStarted else { return }
+        homeCoordinator.setWindowVisible(isVisible)
+    }
+
     func setMainWindowActive(_ isActive: Bool) {
         guard isMainWindowActive != isActive else { return }
         isMainWindowActive = isActive
         updateVisualEnergyMode()
         guard hasStarted else { return }
-        homeCoordinator.setWindowVisible(isActive)
         scheduleFullRefreshTimer()
         if isActive {
             let didFullRefresh = refreshIfStale(maximumAge: foregroundFullRefreshInterval)
@@ -4621,6 +4672,27 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    @Published var fontSizeLevel: AppFontSizeLevel {
+        didSet {
+            fontSizeLevel.persist(defaults: defaults)
+        }
+    }
+
+    @Published var fontWeightLevel: AppFontWeightLevel {
+        didSet {
+            fontWeightLevel.persist(defaults: defaults)
+        }
+    }
+
+    var isUsingDefaultTypography: Bool {
+        fontSizeLevel == .defaultLevel && fontWeightLevel == .defaultLevel
+    }
+
+    func resetTypography() {
+        fontSizeLevel = .defaultLevel
+        fontWeightLevel = .defaultLevel
+    }
+
     @Published var usageTrendWindow: UsageTrendWindow {
         didSet {
             usageTrendWindow.persist(defaults: defaults)
@@ -4736,6 +4808,8 @@ final class AppSettings: ObservableObject {
         language = WidgetLanguage.storedOrAutomatic(defaults: defaults)
         themeMode = WidgetThemeMode.storedOrAutomatic(defaults: defaults)
         particleAnimationMode = ParticleAnimationMode.storedOrDefault(defaults: defaults)
+        fontSizeLevel = AppFontSizeLevel.storedOrDefault(defaults: defaults)
+        fontWeightLevel = AppFontWeightLevel.storedOrDefault(defaults: defaults)
         usageTrendWindow = UsageTrendWindow.storedOrDefault(defaults: defaults)
         codexDefaultLaunchMode = CodexLaunchMode.storedOrDefault(for: .codex, defaults: defaults)
         antigravityDefaultLaunchMode = CodexLaunchMode.storedOrDefault(for: .antigravity, defaults: defaults)
@@ -5058,6 +5132,7 @@ struct UsageWidgetView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.legibilityWeight) private var legibilityWeight
     @State private var selectedDashboardTab: DashboardTab = .tasks
     @State private var focusedThreadID: String?
     @State private var selectedPulseComboID: String?
@@ -5081,6 +5156,13 @@ struct UsageWidgetView: View {
     private var effectiveColorScheme: ColorScheme {
         themeMode.preferredColorScheme ?? colorScheme
     }
+    private var typography: ResolvedTypographyTokens {
+        ResolvedTypographyTokens.resolve(
+            sizeLevel: settings.fontSizeLevel,
+            weightLevel: settings.fontWeightLevel,
+            legibilityWeight: legibilityWeight
+        )
+    }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -5090,7 +5172,7 @@ struct UsageWidgetView: View {
             widgetContent
         }
         .frame(
-            minWidth: Self.widgetMinWidth,
+            minWidth: typography.layout.widgetMinWidth,
             maxWidth: .infinity,
             minHeight: Self.widgetMinHeight,
             maxHeight: .infinity,
@@ -5101,12 +5183,17 @@ struct UsageWidgetView: View {
             paletteID: settings.paletteID,
             appearance: PaletteAppearance(effectiveColorScheme)
         )
+        .appTypography(
+            sizeLevel: settings.fontSizeLevel,
+            weightLevel: settings.fontWeightLevel
+        )
         .environment(\.colorScheme, effectiveColorScheme)
         .preferredColorScheme(themeMode.preferredColorScheme)
         .readableForegroundHierarchy(effectiveColorScheme)
         .onAppear {
             themeMode.applyAppearance()
             store.setTaskBoardSelected(selectedDashboardTab == .tasks)
+            maybePromptAntigravityCLIInstall()
         }
         .onDisappear {
             store.setTaskBoardSelected(false)
@@ -5116,6 +5203,10 @@ struct UsageWidgetView: View {
         }
         .onChange(of: store.selectedViewScope) { _ in
             inspectingSecondaryQuotaGroup = false
+            maybePromptAntigravityCLIInstall()
+        }
+        .onChange(of: store.hasCheckedAntigravityCLI) { _ in
+            maybePromptAntigravityCLIInstall()
         }
         .onChange(of: store.taskFocusRequest) { request in
             guard let request else { return }
@@ -5215,7 +5306,7 @@ struct UsageWidgetView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                     .accessibilityHidden(true)
                 Text("codexU")
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .appFont(.sectionTitle, design: .rounded)
                     .foregroundStyle(.primary)
             }
             Spacer(minLength: 10)
@@ -5243,18 +5334,24 @@ struct UsageWidgetView: View {
             ForEach(environmentDiagnostics) { item in
                 HStack(alignment: .top, spacing: 9) {
                     Image(systemName: item.systemName)
-                        .font(.system(size: 12, weight: .bold))
+                        .font(typography.iconFont(.callout))
                         .foregroundStyle(item.tint)
                         .frame(width: 18, height: 18)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.title)
-                            .font(.system(size: 11, weight: .semibold))
+                            .appFont(.bodyEmphasis)
                         Text(item.detail)
-                            .font(.system(size: 10, weight: .medium))
+                            .appFont(.footnote)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 8)
+                    if let actionTitle = item.actionTitle, let action = item.action {
+                        Button(actionTitle, action: action)
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .appFont(.footnote)
+                    }
                 }
             }
         }
@@ -5264,7 +5361,7 @@ struct UsageWidgetView: View {
 
     private func statusPill(_ label: String) -> some View {
         Text(label)
-            .font(.system(size: 11, weight: .semibold))
+            .appFont(.callout)
             .foregroundStyle(.secondary)
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
@@ -5341,12 +5438,11 @@ struct UsageWidgetView: View {
                 return lines.joined(separator: "\n")
             }()
             Text(language.text("本月 \(amountText)", "MTD \(amountText)"))
-                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                .monospacedDigit()
+                .appFont(.captionMetric)
                 .foregroundStyle(.primary)
                 .lineLimit(1)
-                .padding(.horizontal, 6.5)
-                .frame(height: 19)
+                .padding(.horizontal, 7)
+                .frame(minHeight: 20)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(FixedVisualPalette.controlFill(effectiveColorScheme))
@@ -5360,7 +5456,8 @@ struct UsageWidgetView: View {
     }
 
     private var usageOverviewSection: some View {
-        Group {
+        let layout = typography.layout
+        return Group {
             if store.selectedViewScope.isAll {
                 HStack(alignment: .top, spacing: 14) {
                     LeadershipCommandRadiusButton(
@@ -5370,9 +5467,9 @@ struct UsageWidgetView: View {
                     ) {
                         selectedDashboardTab = .leadership
                     }
-                    .frame(width: 154)
+                    .frame(width: layout.overviewLeadershipColumnWidth)
 
-                    VStack(alignment: .leading, spacing: overviewColumnVerticalSpacing) {
+                    VStack(alignment: .leading, spacing: layout.overviewColumnVerticalSpacing) {
                         AllRuntimeQuotaRingsRow(
                             rows: store.aggregateQuotaSummary.rows,
                             language: language,
@@ -5436,9 +5533,9 @@ struct UsageWidgetView: View {
                     ) {
                         selectedDashboardTab = .leadership
                     }
-                    .frame(width: 154)
+                    .frame(width: layout.overviewLeadershipColumnWidth)
 
-                    VStack(spacing: overviewColumnVerticalSpacing) {
+                    VStack(spacing: layout.overviewColumnVerticalSpacing) {
                         DualQuotaRing(
                             fiveHourQuota: ringFiveHour,
                             sevenDayQuota: ringSevenDay,
@@ -5450,7 +5547,7 @@ struct UsageWidgetView: View {
                             visualEnergyMode: store.visualEnergyMode,
                             animationMode: settings.particleAnimationMode
                         )
-                        .frame(width: overviewVisualCanvasHeight, height: overviewVisualCanvasHeight)
+                        .frame(width: layout.overviewQuotaColumnWidth, height: layout.overviewVisualCanvasHeight)
 
                         QuotaResetCompactSummary(
                             sevenDayQuota: ringSevenDay,
@@ -5466,12 +5563,12 @@ struct UsageWidgetView: View {
                             },
                             language: language
                         )
-                        .frame(width: 154, height: overviewBottomBandHeight)
+                        .frame(width: layout.overviewQuotaColumnWidth, height: layout.overviewBottomBandHeight)
                     }
                     .zIndex(1)
 
-                    VStack(alignment: .leading, spacing: overviewColumnVerticalSpacing) {
-                        HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: layout.overviewColumnVerticalSpacing) {
+                        HStack(spacing: 10) {
                             DetailedTokenMetricCard(
                                 title: language.text("今日", "Today"),
                                 systemName: "sun.max.fill",
@@ -5509,7 +5606,7 @@ struct UsageWidgetView: View {
                 }
             }
         }
-        .frame(height: overviewContentHeight, alignment: .top)
+        .frame(height: layout.overviewContentHeight, alignment: .top)
         .padding(.horizontal, 16)
         .padding(.vertical, 16)
         .sectionBackground()
@@ -5529,7 +5626,7 @@ struct UsageWidgetView: View {
                 HStack(spacing: 6) {
                     allModeMonthEstimatePill
                     Text(dashboardSummary)
-                        .font(.system(size: 10, weight: .medium))
+                        .appFont(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.78)
@@ -5552,7 +5649,7 @@ struct UsageWidgetView: View {
                 Text(store.homeStatusText(kind: selectedDashboardTab == .leadership ? .leadership : .local, language: language))
                 Text(language.text("历史明细准备完成后会自动显示。", "Historical details will appear when ready."))
             }
-            .font(.system(size: 12, weight: .medium))
+            .appFont(.callout)
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, minHeight: 274)
         } else {
@@ -5637,8 +5734,7 @@ struct UsageWidgetView: View {
                             "\(projectLayout.projectCount) 个项目",
                             "\(projectLayout.projectCount) projects"
                         ))
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
+                        .appFont(.footnoteMetric)
                         .foregroundStyle(.primary)
 
                         taskToolbarStatDot(
@@ -5677,12 +5773,12 @@ struct UsageWidgetView: View {
                             ? language.text("按活跃度排序 · 定时置右首", "Sorted by activity · Scheduled top-right")
                             : language.text("按活跃度排序", "Sorted by activity")
                     )
-                    .font(.system(size: 9.5, weight: .medium))
+                    .appFont(.caption)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
                 }
             }
-            .frame(height: 26, alignment: .center)
+            .frame(minHeight: 26, alignment: .center)
 
             if settings.taskBoardViewMode == .project {
                 TaskProjectBoardView(
@@ -5723,8 +5819,7 @@ struct UsageWidgetView: View {
                 .fill(color)
                 .frame(width: 5.5, height: 5.5)
             Text("\(count) \(label)")
-                .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                .monospacedDigit()
+                .appFont(.footnoteMetric)
                 .foregroundStyle(.secondary)
         }
     }
@@ -5734,13 +5829,13 @@ struct UsageWidgetView: View {
             AppUpdateFooterButton(updateStore: updateStore, language: language)
             Spacer()
             Text(store.homeUpdateSummary(language: language))
-                .font(.system(size: 10, weight: .medium))
+                .appFont(.caption)
                 .lineLimit(1)
                 .foregroundStyle(.secondary)
                 .help(dataTrustHelp)
             if let shortcut = settings.globalShortcut {
                 Text(shortcut.displayName)
-                    .font(.system(size: 10, weight: .semibold))
+                    .appFont(.caption, design: .monospaced)
                     .foregroundStyle(.tertiary)
             }
         }
@@ -5836,10 +5931,99 @@ struct UsageWidgetView: View {
         ]
     }
 
+    private func shortDiagnosticPath(_ path: String) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
+        if normalized.hasPrefix(home + "/") {
+            return "~" + normalized.dropFirst(home.count)
+        }
+        return normalized
+    }
+
+    private func sourceAccessDiagnostic(for scope: RuntimeScope) -> DiagnosticItem? {
+        guard let state = store.runtimeSourceAccess[scope] else { return nil }
+        switch state {
+        case .permissionDenied(let targetPath):
+            let displayPath = shortDiagnosticPath(targetPath)
+            return DiagnosticItem(
+                id: "\(scope.runtimeId)-source-permission-denied",
+                title: language.text("外接磁盘或目录访问权限被拦截", "External drive or folder access denied"),
+                detail: language.text(
+                    "macOS 拦截了对 \(displayPath) 的访问（权限不足）。请在「系统设置 → 隐私与安全性 → 文件与文件夹 → codexU」开启“可移动宗卷”（或开启“完全磁盘访问权限”），完成后点击刷新或重启 codexU。",
+                    "macOS blocked access to \(displayPath) (permission denied). Enable Removable Volumes (or Full Disk Access) for codexU in System Settings → Privacy & Security → Files & Folders, then refresh or relaunch codexU."
+                ),
+                systemName: "lock.shield.fill",
+                tint: FixedVisualPalette.statusWarning
+            )
+        case .danglingSymlink(let targetPath):
+            let displayPath = shortDiagnosticPath(targetPath)
+            return DiagnosticItem(
+                id: "\(scope.runtimeId)-source-dangling-symlink",
+                title: language.text("外接磁盘未挂载或软链接失效", "External drive not mounted or broken symlink"),
+                detail: language.text(
+                    "检测到软链接指向 \(displayPath)，但目标目录当前不可达。请确认外接硬盘已连接并挂载后点击刷新。",
+                    "Found a symlink pointing to \(displayPath), but the target is currently unreachable. Connect or mount the external drive and refresh."
+                ),
+                systemName: "externaldrive.badge.exclamationmark",
+                tint: FixedVisualPalette.statusWarning
+            )
+        case .accessible, .missing:
+            return nil
+        }
+    }
+
+    private func maybePromptAntigravityCLIInstall() {
+        guard store.selectedViewScope == .antigravity,
+              store.hasCheckedAntigravityCLI,
+              store.antigravityCLIInfo == nil else {
+            return
+        }
+        DispatchQueue.main.async {
+            guard store.selectedViewScope == .antigravity,
+                  store.hasCheckedAntigravityCLI,
+                  store.antigravityCLIInfo == nil else {
+                return
+            }
+            ExternalToolInstallService.promptIfNeeded(
+                tool: .antigravityCLI,
+                language: language
+            )
+        }
+    }
+
+    private func backfillProgressDiagnostic(for scope: RuntimeScope) -> DiagnosticItem? {
+        let localStatus = store.homeStatus(scope: scope, kind: .local)
+        guard localStatus.phase == .background, snapshot.local == nil else { return nil }
+        let remaining = localStatus.pendingBackfillSources
+        let detail: String
+        if remaining > 0 {
+            detail = language.text(
+                "正在后台分批解析本机历史会话（当前待处理 \(remaining) 个），即使切到其他窗口也会继续补齐，完成后自动展示完整统计。",
+                "Indexing local history in the background (\(remaining) sessions remaining). Backfill continues even when unfocused and updates automatically."
+            )
+        } else {
+            detail = language.text(
+                "正在后台分批解析本机历史会话，完成后自动展示完整统计。",
+                "Indexing local history in the background; complete stats will appear automatically."
+            )
+        }
+        return DiagnosticItem(
+            id: "\(scope.runtimeId)-local-backfilling",
+            title: language.text("正在后台同步本机历史会话", "Syncing local history in background"),
+            detail: detail,
+            systemName: "arrow.triangle.2.circlepath",
+            tint: FixedVisualPalette.statusInfo
+        )
+    }
+
     private var shouldShowEnvironmentChecklist: Bool {
         if store.selectedViewScope.isAll {
             return store.homeStatus(kind: .quota).phase == .unavailable
                 && store.homeStatus(kind: .local).phase == .unavailable
+        }
+        if let scope = store.selectedViewScope.concreteScope,
+           sourceAccessDiagnostic(for: scope) != nil || backfillProgressDiagnostic(for: scope) != nil {
+            return true
         }
         return store.homeStatus(kind: .quota).phase == .unavailable
             || store.homeStatus(kind: .local).phase == .unavailable
@@ -5885,13 +6069,20 @@ struct UsageWidgetView: View {
                 if messages.contains("未检测到 agy CLI") || (store.hasCheckedAntigravityCLI && store.antigravityCLIInfo == nil) {
                     items.append(DiagnosticItem(
                         id: "antigravity-cli-missing",
-                        title: language.text("未检测到 agy CLI", "agy CLI not found"),
+                        title: language.text("未检测到 agy CLI（配额需要独立 CLI）", "agy CLI not found (quota needs standalone CLI)"),
                         detail: language.text(
-                            "本机 token 与会话统计正常显示；安装 Antigravity 并启用 agy CLI 后可读取官方 5h / 7d 配额。",
-                            "Local token and session stats work normally; install Antigravity with the agy CLI to read official 5h / 7d quotas."
+                            "Antigravity.app 桌面端不自带 agy CLI，本机 Token 与会话统计不受影响。如需读取官方 5h / 7d 配额，可点击右侧授权在终端安装并登录。",
+                            "Antigravity.app does not bundle the standalone agy CLI; local token and session stats work without it. Authorize Terminal installation and sign-in to read 5h / 7d quotas."
                         ),
                         systemName: "terminal",
-                        tint: FixedVisualPalette.statusWarning
+                        tint: FixedVisualPalette.statusWarning,
+                        actionTitle: language.text("安装 agy CLI…", "Install agy CLI…"),
+                        action: {
+                            ExternalToolInstallService.promptExplicit(
+                                tool: .antigravityCLI,
+                                language: language
+                            )
+                        }
                     ))
                 } else {
                     items.append(DiagnosticItem(
@@ -5907,7 +6098,11 @@ struct UsageWidgetView: View {
                 }
             }
 
-            if store.homeStatus(kind: .local).phase == .unavailable {
+            if let accessIssue = sourceAccessDiagnostic(for: .antigravity) {
+                items.append(accessIssue)
+            } else if let backfilling = backfillProgressDiagnostic(for: .antigravity) {
+                items.append(backfilling)
+            } else if store.homeStatus(kind: .local).phase == .unavailable {
                 items.append(DiagnosticItem(
                     id: "antigravity-local-usage",
                     title: language.text("暂无 Antigravity 本机用量记录", "No local Antigravity usage records yet"),
@@ -5939,7 +6134,11 @@ struct UsageWidgetView: View {
                 ))
             }
 
-            if store.homeStatus(kind: .local).phase == .unavailable {
+            if let accessIssue = sourceAccessDiagnostic(for: .claudeCode) {
+                items.append(accessIssue)
+            } else if let backfilling = backfillProgressDiagnostic(for: .claudeCode) {
+                items.append(backfilling)
+            } else if store.homeStatus(kind: .local).phase == .unavailable {
                 items.append(DiagnosticItem(
                     id: "claude-local-usage",
                     title: language.text("暂无 Claude Code 本机用量记录", "No local Claude Code usage records yet"),
@@ -5994,7 +6193,11 @@ struct UsageWidgetView: View {
             }
         }
 
-        if store.homeStatus(kind: .local).phase == .unavailable {
+        if let accessIssue = sourceAccessDiagnostic(for: .codex) {
+            items.append(accessIssue)
+        } else if let backfilling = backfillProgressDiagnostic(for: .codex) {
+            items.append(backfilling)
+        } else if store.homeStatus(kind: .local).phase == .unavailable {
             if messages.contains("state_5.sqlite") {
                 items.append(DiagnosticItem(
                     id: "sqlite-db",
@@ -6045,10 +6248,10 @@ struct SectionTitle: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
             Text(title)
-                .font(.system(size: 12, weight: .semibold))
+                .appFont(.sectionTitle)
             Spacer()
             Text(detail)
-                .font(.system(size: 10, weight: .medium))
+                .appFont(.footnote)
                 .foregroundStyle(.secondary)
         }
     }
@@ -6102,6 +6305,7 @@ struct ThemeSwitch: View {
 struct HeaderActionButton: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
     @State private var isHovering = false
 
     let systemName: String
@@ -6135,7 +6339,7 @@ struct HeaderActionButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 12, weight: .semibold))
+                .font(typography.iconFont(.callout))
                 .foregroundStyle(foregroundColor)
                 .frame(width: titlebarControlHeight, height: titlebarControlHeight)
                 .background(
@@ -6300,6 +6504,10 @@ struct TitlebarToolbarView: View {
             paletteID: settings.paletteID,
             appearance: PaletteAppearance(effectiveColorScheme)
         )
+        .appTypography(
+            sizeLevel: settings.fontSizeLevel,
+            weightLevel: settings.fontWeightLevel
+        )
         .environment(\.colorScheme, effectiveColorScheme)
         .preferredColorScheme(themeMode.preferredColorScheme)
         .readableForegroundHierarchy(effectiveColorScheme)
@@ -6404,6 +6612,8 @@ struct SettingsPanelView: View {
                     }
                 }
 
+                TypographySettingsSection(settings: settings)
+
                 settingsSection(
                     title: language.text("桌面端与阅读模式", "Desktop & Reader"),
                     detail: codexReaderSectionDetail
@@ -6423,10 +6633,10 @@ struct SettingsPanelView: View {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(language.text("展示 Runtime", "Visible runtimes"))
-                                    .font(.system(size: settingsRowTitleFontSize, weight: .semibold))
+                                    .appFont(.body)
                                     .foregroundStyle(.primary)
                                 Text(runtimeVisibilityDetail)
-                                    .font(.system(size: settingsRowDetailFontSize, weight: .regular))
+                                    .appFont(.footnote)
                                     .foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 6)
@@ -6436,7 +6646,7 @@ struct SettingsPanelView: View {
                                     runtimeSelectionWarningVisible = false
                                 } label: {
                                     Text(language.text("恢复自动检测", "Auto-detect"))
-                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .appFont(.footnote)
                                         .foregroundStyle(visualTokens.accent.primary.color)
                                 }
                                 .buttonStyle(.plain)
@@ -6462,9 +6672,9 @@ struct SettingsPanelView: View {
                         if runtimeSelectionWarningVisible {
                             HStack(spacing: 5) {
                                 Image(systemName: "exclamationmark.circle.fill")
-                                    .font(.system(size: 10, weight: .semibold))
+                                    .appFont(.footnote)
                                 Text(language.text("至少保留一个 Runtime", "Keep at least one runtime"))
-                                    .font(.system(size: settingsRowDetailFontSize, weight: .medium))
+                                    .appFont(.footnote)
                             }
                             .foregroundStyle(FixedVisualPalette.statusWarning)
                         }
@@ -6480,13 +6690,13 @@ struct SettingsPanelView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(language.text("会员等级标定", "Membership tiers"))
-                                .font(.system(size: settingsRowTitleFontSize, weight: .semibold))
+                                .appFont(.body)
                                 .foregroundStyle(.primary)
                             Text(language.text(
                                 "Codex 支持官方自动识别；Claude Code 与 Antigravity 可按实际订阅手动指定，顶栏与三环实时联动",
                                 "Codex detects automatically; set Claude Code and Antigravity tiers to style the titlebar and overview rings"
                             ))
-                            .font(.system(size: settingsRowDetailFontSize, weight: .regular))
+                            .appFont(.footnote)
                             .foregroundStyle(.secondary)
                         }
 
@@ -6506,7 +6716,7 @@ struct SettingsPanelView: View {
                                             language: language
                                         )
                                         Text(resolved.source.localizedSummary(language))
-                                            .font(.system(size: 9.5, weight: .regular))
+                                            .appFont(.caption)
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
                                     }
@@ -6624,7 +6834,7 @@ struct SettingsPanelView: View {
                                 settings.resetGlobalShortcut()
                             } label: {
                                 Text(language.text("恢复默认", "Restore Default"))
-                                    .font(.system(size: settingsControlFontSize, weight: .medium))
+                                    .appFont(.callout)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.78)
                                     .frame(
@@ -6666,11 +6876,28 @@ struct SettingsPanelView: View {
                         detail: language.text("来自本机账户读取结果", "Read from the local account result"),
                         value: planLabel
                     )
-                    SettingsValueRow(
+                    SettingsBaseRow(
                         title: "Antigravity CLI",
-                        detail: language.text("本机 agy CLI 检测结果", "Local agy CLI detection"),
-                        value: antigravityCLIStatusLabel
-                    )
+                        detail: language.text("本机 agy CLI 检测结果", "Local agy CLI detection")
+                    ) {
+                        HStack(spacing: 8) {
+                            Text(antigravityCLIStatusLabel)
+                                .appFont(.calloutMetric, design: .default)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            if store.hasCheckedAntigravityCLI && store.antigravityCLIInfo == nil {
+                                Button(language.text("安装…", "Install…")) {
+                                    ExternalToolInstallService.promptExplicit(
+                                        tool: .antigravityCLI,
+                                        language: language
+                                    )
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .appFont(.callout)
+                            }
+                        }
+                    }
                     AppUpdateSettingsRows(
                         settings: settings,
                         updateStore: updateStore,
@@ -6684,11 +6911,15 @@ struct SettingsPanelView: View {
                 .padding(.bottom, 20)
             }
         }
-        .frame(width: 480, alignment: .topLeading)
+        .frame(width: TypographyLayoutMetrics.resolve(for: settings.fontSizeLevel).settingsWindowWidth, alignment: .topLeading)
         .appVisualEnvironment(
             catalog: settings.paletteCatalog,
             paletteID: settings.paletteID,
             appearance: PaletteAppearance(colorScheme)
+        )
+        .appTypography(
+            sizeLevel: settings.fontSizeLevel,
+            weightLevel: settings.fontWeightLevel
         )
         .readableForegroundHierarchy(colorScheme)
     }
@@ -6743,9 +6974,9 @@ struct SettingsPanelView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(language.text("设置", "Settings"))
-                    .font(.system(size: 18, weight: .semibold, design: .rounded))
+                    .appFont(.metricEmphasis, design: .rounded)
                 Text("codexU")
-                    .font(.system(size: 11, weight: .medium))
+                    .appFont(.footnote)
                     .foregroundStyle(.secondary)
             }
             Spacer()
@@ -6850,11 +7081,11 @@ private struct SettingsSectionTitle: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(title)
-                .font(.system(size: settingsSectionTitleFontSize, weight: .semibold))
+                .appFont(.sectionTitle)
                 .lineLimit(1)
             Spacer(minLength: 12)
             Text(detail)
-                .font(.system(size: settingsSectionDetailFontSize, weight: .medium))
+                .appFont(.footnote)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
@@ -6871,6 +7102,7 @@ struct SettingsSegmentOption<Value: Hashable>: Identifiable {
 struct SettingsSegmentedControl<Value: Hashable>: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
     @Binding var selection: Value
     let options: [SettingsSegmentOption<Value>]
     let width: CGFloat
@@ -6882,7 +7114,7 @@ struct SettingsSegmentedControl<Value: Hashable>: View {
                     selection = option.value
                 } label: {
                     Text(option.title)
-                        .font(.system(size: settingsControlFontSize, weight: selection == option.value ? .semibold : .medium))
+                        .font(typography.font(selection == option.value ? .calloutMetric : .callout, design: .default))
                         .lineLimit(1)
                         .minimumScaleFactor(0.82)
                         .foregroundStyle(selection == option.value ? Color.white : Color.secondary)
@@ -6922,6 +7154,7 @@ struct SettingsSegmentedControl<Value: Hashable>: View {
 struct SettingsRuntimeMultiSelectControl: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
     let selectedScopes: [RuntimeScope]
     let language: WidgetLanguage
     let onToggle: (RuntimeScope) -> Void
@@ -6935,7 +7168,7 @@ struct SettingsRuntimeMultiSelectControl: View {
                     HStack(spacing: 6) {
                         RuntimeLogoView(scope: scope, size: 16)
                         Text(label(for: scope))
-                            .font(.system(size: settingsControlFontSize, weight: isSelected(scope) ? .semibold : .medium))
+                            .font(typography.font(isSelected(scope) ? .calloutMetric : .callout, design: .default))
                             .lineLimit(1)
                             .minimumScaleFactor(0.82)
                     }
@@ -7032,9 +7265,8 @@ struct SettingsValueRow: View {
     var body: some View {
         SettingsBaseRow(title: title, detail: detail) {
             Text(value)
-                .font(.system(size: settingsControlFontSize, weight: .semibold, design: .rounded))
+                .appFont(.calloutMetric)
                 .foregroundStyle(.secondary)
-                .monospacedDigit()
                 .lineLimit(1)
         }
     }
@@ -7042,6 +7274,7 @@ struct SettingsValueRow: View {
 
 struct SettingsErrorRow: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.typography) private var typography
     let title: String
     let message: String
     let currentValue: String
@@ -7049,23 +7282,22 @@ struct SettingsErrorRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 14, weight: .semibold))
+                .font(typography.iconFont(.sectionTitle))
                 .foregroundStyle(FixedVisualPalette.statusDanger)
                 .frame(width: 18, height: 18)
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                    .font(.system(size: settingsRowTitleFontSize, weight: .semibold))
+                    .appFont(.bodyEmphasis)
                     .foregroundStyle(FixedVisualPalette.statusDanger)
                 Text(message)
-                    .font(.system(size: settingsRowDetailFontSize, weight: .regular))
+                    .appFont(.footnote)
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(currentValue)
-                    .font(.system(size: settingsRowDetailFontSize, weight: .semibold, design: .rounded))
+                    .appFont(.footnoteMetric)
                     .foregroundStyle(.secondary)
-                    .monospacedDigit()
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -7086,6 +7318,7 @@ struct SettingsErrorRow: View {
 }
 
 struct SettingsBaseRow<Accessory: View>: View {
+    @Environment(\.typography) private var typography
     let title: String
     let detail: String
     let accessory: Accessory
@@ -7100,17 +7333,17 @@ struct SettingsBaseRow<Accessory: View>: View {
         HStack(alignment: .center, spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: settingsRowTitleFontSize, weight: .semibold))
+                    .appFont(.body)
                     .foregroundStyle(.primary)
                 Text(detail)
-                    .font(.system(size: settingsRowDetailFontSize, weight: .regular))
+                    .appFont(.footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             accessory
-                .frame(width: settingsAccessoryColumnWidth, alignment: .trailing)
+                .frame(width: typography.layout.settingsAccessoryColumnWidth, alignment: .trailing)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -7120,6 +7353,7 @@ struct SettingsBaseRow<Accessory: View>: View {
 
 struct DashboardTabSwitch: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.typography) private var typography
     let selectedTab: DashboardTab
     var inferenceAlertSeverity: InferencePulseAlertSeverity? = nil
     let language: WidgetLanguage
@@ -7142,17 +7376,17 @@ struct DashboardTabSwitch: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: dashboardTabIcon(tab))
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(typography.iconFont(.footnote))
                             .frame(width: dashboardTabIconWidth, alignment: .center)
                         Text(localizedDashboardTabLabel(tab, language: language))
-                            .font(.system(size: 12, weight: selectedTab == tab ? .semibold : .medium))
+                            .font(typography.font(selectedTab == tab ? .bodyEmphasis : .body))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.82)
+                            .minimumScaleFactor(0.84)
                     }
                     .foregroundStyle(selectedTab == tab ? .primary : .secondary)
-                    .padding(.horizontal, dashboardTabHorizontalPadding)
+                    .padding(.horizontal, dashboardTabHorizontalPadding + 2)
                     .padding(.vertical, 6)
-                    .frame(width: dashboardTabSegmentWidth)
+                    .frame(minWidth: typography.layout.dashboardTabMinWidth)
                     .background(
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .fill(selectedTab == tab ? FixedVisualPalette.controlSelectedFill(colorScheme) : Color.clear)
@@ -7580,7 +7814,7 @@ struct DualQuotaRing: View {
                             ? language.text("旧快照", "stale")
                             : language.text("剩余", "left")
                     )
-                        .font(.system(size: 10, weight: .semibold))
+                        .appFont(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -8772,14 +9006,16 @@ struct QuotaRingLabel: View {
     let color: Color
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 4) {
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
             Text(title)
-                .font(.system(size: 10, weight: .bold, design: .rounded))
+                .appFont(.captionMetric)
                 .foregroundStyle(color)
+                .lineLimit(1)
             Text(value)
-                .font(.system(size: 16, weight: .bold, design: .rounded))
-                .monospacedDigit()
+                .appFont(.metricEmphasis)
                 .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.76)
         }
     }
 }
@@ -8793,18 +9029,19 @@ private struct SingleQuotaRingLabel: View {
     var body: some View {
         VStack(spacing: 1) {
             Text(item.kind.compactTitle)
-                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .appFont(.footnoteMetric)
                 .foregroundStyle(item.paletteRole.tokens(in: visualTokens).label.color)
             Text(item.remainingText)
-                .font(.system(size: 28, weight: .bold, design: .rounded))
-                .monospacedDigit()
+                .appFont(.heroMetric)
                 .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
             Text(
                 isStale
                     ? language.text("旧快照", "stale")
                     : language.text("剩余", "left")
             )
-                .font(.system(size: 10, weight: .semibold))
+                .appFont(.caption)
                 .foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
@@ -8823,7 +9060,7 @@ private struct QuotaUnavailablePlaceholder: View {
                     ? language.text("当前无额度限制", "No active quota limits")
                     : language.text("暂无额度数据", "No quota data")
             )
-                .font(.system(size: 10, weight: .semibold))
+                .appFont(.caption)
                 .offset(y: 35)
         }
         .foregroundStyle(.secondary)
@@ -8845,6 +9082,7 @@ private struct QuotaResetCompactSummary: View {
     var onToggleSecondaryGroup: (() -> Void)? = nil
     let language: WidgetLanguage
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
     @State private var isHoveringSecondaryGroup = false
 
     private var primaryGroup: QuotaGroupSnapshot? {
@@ -8858,7 +9096,7 @@ private struct QuotaResetCompactSummary: View {
     }
 
     var body: some View {
-        VStack(spacing: overviewFactRowSpacing) {
+        VStack(spacing: typography.layout.overviewFactRowSpacing) {
             OverviewFactTile(
                 systemName: "calendar.badge.clock",
                 value: sevenDayResetValue,
@@ -8877,7 +9115,7 @@ private struct QuotaResetCompactSummary: View {
                 .help(resetCreditHelp)
             }
         }
-        .frame(height: overviewBottomBandHeight, alignment: .top)
+        .frame(height: typography.layout.overviewBottomBandHeight, alignment: .top)
         .overlay(alignment: .bottomTrailing) {
             if runtimeScope == .antigravity,
                isHoveringSecondaryGroup,
@@ -9081,8 +9319,7 @@ struct DailyTokenBar: View {
     var body: some View {
         VStack(spacing: 5) {
             Text(formatTokens(bucket.tokens))
-                .font(.system(size: 9, weight: .semibold, design: .rounded))
-                .monospacedDigit()
+                .appFont(.captionMetric)
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
                 .foregroundStyle(.secondary)
@@ -9101,7 +9338,7 @@ struct DailyTokenBar: View {
                     }
             }
             Text(localizedDayLabel(bucket.label, language: language))
-                .font(.system(size: 9, weight: .medium))
+                .appFont(.caption)
                 .foregroundStyle(bucket.label == "今天" ? .primary : .secondary)
                 .lineLimit(1)
         }
@@ -9119,6 +9356,7 @@ struct DetailedTokenMetricCard: View {
     var compactInlineBar: Bool = false
     let language: WidgetLanguage
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
 
     private var displayTokens: Int64? {
         usage?.tokens.visibleTotalTokens ?? fallbackTokens
@@ -9145,10 +9383,10 @@ struct DetailedTokenMetricCard: View {
     private var compactBody: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 6) {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
                         Image(systemName: systemName)
-                            .font(.system(size: 10, weight: .bold))
+                            .font(typography.iconFont(.caption))
                             .foregroundStyle(.secondary)
                             .frame(width: 18, height: 18)
                             .background(
@@ -9156,15 +9394,14 @@ struct DetailedTokenMetricCard: View {
                                     .fill(FixedVisualPalette.surfaceTrack)
                             )
                         Text(title)
-                            .font(.system(size: 11, weight: .semibold))
+                            .appFont(.callout)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .minimumScaleFactor(0.84)
                     }
 
                     Text(formattedCostLabel)
-                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                        .monospacedDigit()
+                        .appFont(.footnoteMetric)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.76)
@@ -9173,24 +9410,23 @@ struct DetailedTokenMetricCard: View {
                 Spacer(minLength: 6)
 
                 Text(formatTokens(displayTokens))
-                    .font(.system(size: 21, weight: .bold, design: .rounded))
-                    .monospacedDigit()
+                    .appFont(.kpiMetric)
                     .lineLimit(1)
                     .minimumScaleFactor(0.72)
             }
-            .frame(height: 36, alignment: .center)
+            .frame(minHeight: 38, alignment: .center)
 
-            Spacer(minLength: 6)
+            Spacer(minLength: 4)
 
             TokenSplitInlineBar(tokens: usage?.tokens, language: language)
-                .frame(height: 34)
+                .frame(minHeight: 36)
         }
         .padding(.horizontal, dashboardCardPadding)
         .padding(.vertical, 8)
         .frame(
             maxWidth: .infinity,
-            minHeight: overviewBottomBandHeight,
-            maxHeight: overviewBottomBandHeight,
+            minHeight: typography.layout.overviewBottomBandHeight,
+            maxHeight: typography.layout.overviewBottomBandHeight,
             alignment: .topLeading
         )
         .cardBackground(cornerRadius: dashboardCardCornerRadius)
@@ -9198,10 +9434,10 @@ struct DetailedTokenMetricCard: View {
     }
 
     private var standardBody: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: systemName)
-                    .font(.system(size: 10, weight: .bold))
+                    .font(typography.iconFont(.caption))
                     .foregroundStyle(.secondary)
                     .frame(width: 18, height: 18)
                     .background(
@@ -9209,31 +9445,29 @@ struct DetailedTokenMetricCard: View {
                             .fill(FixedVisualPalette.surfaceTrack)
                     )
                 Text(title)
-                    .font(.system(size: 11, weight: .semibold))
+                    .appFont(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 Text(formattedCostLabel)
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .monospacedDigit()
+                    .appFont(.footnoteMetric)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.72)
             }
-            .frame(height: 22, alignment: .center)
+            .frame(minHeight: 22, alignment: .center)
 
             Text(formatTokens(displayTokens))
-                .font(.system(size: 21, weight: .bold, design: .rounded))
-                .monospacedDigit()
+                .appFont(.kpiMetric)
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
 
             TokenSplitBar(tokens: usage?.tokens)
-                .frame(height: 8)
+                .frame(height: 7)
 
             Spacer(minLength: 0)
 
-            VStack(spacing: 3.5) {
+            VStack(spacing: 3) {
                 TokenSplitLegendRow(
                     title: language.text("未缓存", "Input"),
                     value: usage?.tokens.uncachedInputTokens,
@@ -9256,8 +9490,8 @@ struct DetailedTokenMetricCard: View {
         .padding(.vertical, 9)
         .frame(
             maxWidth: .infinity,
-            minHeight: overviewVisualCanvasHeight,
-            maxHeight: overviewVisualCanvasHeight,
+            minHeight: typography.layout.overviewVisualCanvasHeight,
+            maxHeight: typography.layout.overviewVisualCanvasHeight,
             alignment: .topLeading
         )
         .cardBackground(cornerRadius: dashboardCardCornerRadius)
@@ -9353,19 +9587,19 @@ struct TokenSplitInlineBar: View {
                     .fill(color)
                     .frame(width: 4.5, height: 4.5)
                 Text(title)
-                    .font(.system(size: 7.5, weight: .medium))
+                    .appFont(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.84)
                 if let hit = cacheHitRate {
                     TokenCacheHitBadge(rate: hit, compact: true)
                 }
             }
             Text(formatTokens(value))
-                .font(.system(size: 9, weight: .bold, design: .rounded))
-                .monospacedDigit()
+                .appFont(.captionMetric)
                 .foregroundStyle(.primary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.72)
+                .minimumScaleFactor(0.76)
         }
         .frame(maxWidth: .infinity)
     }
@@ -9423,19 +9657,19 @@ struct TokenSplitLegendRow: View {
                 .fill(color)
                 .frame(width: 6, height: 6)
             Text(title)
-                .font(.system(size: 9, weight: .medium))
+                .appFont(.footnote)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.84)
             if let hit = cacheHitRate {
                 TokenCacheHitBadge(rate: hit, compact: false)
             }
             Spacer(minLength: 4)
             Text(formatTokens(value))
-                .font(.system(size: 9, weight: .semibold, design: .rounded))
-                .monospacedDigit()
+                .appFont(.footnoteMetric)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.72)
+                .minimumScaleFactor(0.76)
         }
     }
 }
@@ -9460,10 +9694,9 @@ struct TokenCacheHitBadge: View {
 
     var body: some View {
         Text(labelText)
-            .font(.system(size: compact ? 7.2 : 7.8, weight: .bold, design: .rounded))
-            .monospacedDigit()
+            .appFont(.captionMetric)
             .foregroundStyle(tint)
-            .padding(.horizontal, compact ? 3 : 4)
+            .padding(.horizontal, compact ? 3.5 : 4.5)
             .padding(.vertical, 0.5)
             .background(
                 RoundedRectangle(cornerRadius: 3.5, style: .continuous)
@@ -9482,6 +9715,7 @@ struct WoolProgressCard: View {
     var referenceDate: Date = Date()
     let language: WidgetLanguage
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
 
     private var isPayAsYouGo: Bool {
         WoolProgressScale.isPayAsYouGoAccount(account, scope: runtimeScope)
@@ -9590,23 +9824,22 @@ struct WoolProgressCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: headerIcon)
-                    .font(.system(size: 12, weight: .bold))
+                    .font(typography.iconFont(.callout))
                     .foregroundStyle(accent)
                 Text(headerTitle)
-                    .font(.system(size: 12, weight: .semibold))
+                    .appFont(.callout)
                 Spacer(minLength: 8)
                 Text((usesReferencePricing ? "≈" : "") + formatUSD(usage?.estimatedCostUSD))
-                    .font(.system(size: 16, weight: .bold, design: .rounded))
-                    .monospacedDigit()
+                    .appFont(.metricEmphasis)
                     .help(detailHelpText)
                 Text("/ \(formatCompactUSD(maxValue))")
-                    .font(.system(size: 10, weight: .semibold))
+                    .appFont(.footnoteMetric)
                     .foregroundStyle(.secondary)
             }
-            .frame(height: 24, alignment: .center)
+            .frame(minHeight: 24, alignment: .center)
 
             QuotaValueProgressBar(
                 currentValue: cost,
@@ -9620,7 +9853,7 @@ struct WoolProgressCard: View {
             HStack(spacing: 7) {
                 if isPayAsYouGo {
                     Text(language.text("按量计费 · 非订阅回本", "Pay-as-you-go · API billing"))
-                        .font(.system(size: 8.5, weight: .semibold, design: .rounded))
+                        .appFont(.captionMetric)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 } else {
@@ -9630,7 +9863,7 @@ struct WoolProgressCard: View {
                                 .fill(WoolProgressScale.milestoneColor(at: index, tokens: visualTokens))
                                 .frame(width: 5, height: 5)
                             Text(milestone.title)
-                                .font(.system(size: 8.5, weight: .semibold, design: .rounded))
+                                .appFont(.captionMetric)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
@@ -9638,8 +9871,7 @@ struct WoolProgressCard: View {
                 }
                 Spacer(minLength: 4)
                 Text("\(language.text("标尺上限", "Scale cap")) \(formatCompactUSD(maxValue))")
-                    .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                    .monospacedDigit()
+                    .appFont(.captionMetric)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -9648,8 +9880,8 @@ struct WoolProgressCard: View {
         .padding(.vertical, 9)
         .frame(
             maxWidth: .infinity,
-            minHeight: overviewBottomBandHeight,
-            maxHeight: overviewBottomBandHeight,
+            minHeight: typography.layout.overviewBottomBandHeight,
+            maxHeight: typography.layout.overviewBottomBandHeight,
             alignment: .topLeading
         )
         .cardBackground(cornerRadius: dashboardCardCornerRadius)
@@ -9724,17 +9956,16 @@ struct TokenMetricCard: View {
                     .fill(tint)
                     .frame(width: 7, height: 7)
                 Text(title)
-                    .font(.system(size: 11, weight: .semibold))
+                    .appFont(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Text(value)
-                .font(.system(size: 21, weight: .bold, design: .rounded))
-                .monospacedDigit()
+                .appFont(.kpiMetric)
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
             Text(language.text("Tokens", "Tokens"))
-                .font(.system(size: 10, weight: .medium))
+                .appFont(.caption)
                 .foregroundStyle(.secondary)
         }
         .padding(dashboardCardPadding)
@@ -9755,7 +9986,7 @@ struct MiniTrendCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(language.text("近 7 天使用趋势", "7-day trend"))
-                .font(.system(size: 11, weight: .semibold))
+                .appFont(.callout)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
 
@@ -9777,7 +10008,7 @@ struct MiniTrendCard: View {
                 Spacer()
                 Text(language.text("今", "Now"))
             }
-            .font(.system(size: 9, weight: .medium))
+            .appFont(.caption)
             .foregroundStyle(.secondary)
         }
         .padding(dashboardCardPadding)
@@ -9812,21 +10043,20 @@ struct ChartTooltipView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 3 : 6) {
             Text(payload.title)
-                .font(.system(size: compact ? 9.5 : 10.5, weight: .semibold))
+                .appFont(compact ? .footnoteMetric : .calloutMetric, design: .default)
                 .foregroundStyle(.primary)
                 .lineLimit(1)
             VStack(spacing: compact ? 2 : 4) {
                 ForEach(payload.rows) { row in
                     HStack(alignment: .firstTextBaseline, spacing: compact ? 6 : 8) {
                         Text(row.label)
-                            .font(.system(size: compact ? 8 : 9, weight: .medium))
+                            .appFont(compact ? .caption : .footnote)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .minimumScaleFactor(compact ? 0.78 : 1)
                         Spacer(minLength: compact ? 6 : 8)
                         Text(row.value)
-                            .font(.system(size: compact ? 8 : 9, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
+                            .appFont(compact ? .captionMetric : .footnoteMetric)
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                             .minimumScaleFactor(compact ? 0.72 : 0.78)
@@ -10040,8 +10270,7 @@ struct UsageSevenDaySummaryCard: View {
                     systemName: "chart.xyaxis.line"
                 ) {
                     Text(changeText)
-                        .font(.system(size: 9, weight: .bold, design: .rounded))
-                        .monospacedDigit()
+                        .appFont(.captionMetric)
                         .foregroundStyle(changeTint)
                         .lineLimit(1)
                 }
@@ -10053,15 +10282,14 @@ struct UsageSevenDaySummaryCard: View {
 
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(formatTokens(trend.summary.sevenDay.tokens.visibleTotalTokens))
-                        .font(.system(size: 16, weight: .bold, design: .rounded))
-                        .monospacedDigit()
+                        .appFont(.metricEmphasis)
                         .lineLimit(1)
                     Text(language.text("总量", "total"))
-                        .font(.system(size: 9, weight: .medium))
+                        .appFont(.footnote)
                         .foregroundStyle(.secondary)
                     Spacer()
                     Text(language.text("日均 \(formatTokens(trend.summary.dailyAverageTokens))", "avg \(formatTokens(trend.summary.dailyAverageTokens))"))
-                        .font(.system(size: 9, weight: .medium))
+                        .appFont(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
@@ -10164,7 +10392,7 @@ struct SevenDayLineChart: View {
             HStack(spacing: 0) {
                 ForEach(buckets) { bucket in
                     Text(shortWeekdayText(bucket.date, language: language))
-                        .font(.system(size: 8, weight: .medium))
+                        .appFont(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
                         .lineLimit(1)
@@ -10461,12 +10689,11 @@ private struct ModelUsageSummaryStrip: View {
     private func summaryItem(title: String, value: String, tint: Color) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
-                .font(.system(size: 8.5, weight: .medium))
+                .appFont(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             Text(value)
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .monospacedDigit()
+                .appFont(.calloutMetric)
                 .foregroundStyle(tint)
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
@@ -10553,7 +10780,7 @@ private struct ModelUsageLegend: View {
                         )
                         .frame(width: 16, height: 8)
                         Text(language.text("总用量", "Total usage"))
-                            .font(.system(size: 9, weight: .medium))
+                            .appFont(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
@@ -10566,7 +10793,7 @@ private struct ModelUsageLegend: View {
                             .fill(colorMap.color(for: item))
                             .frame(width: 16, height: 3)
                         Text(seriesLabel(item))
-                            .font(.system(size: 9, weight: .medium))
+                            .appFont(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
@@ -10729,8 +10956,7 @@ private struct ModelUsageAreaChart: View {
                 .stroke(FixedVisualPalette.surfaceTrack.opacity(0.52), lineWidth: 1)
 
                 Text(axisValueText(maximumValue * (1 - Double(fraction))))
-                    .font(.system(size: 8.5, weight: .medium, design: .rounded))
-                    .monospacedDigit()
+                    .appFont(.captionMetric)
                     .foregroundStyle(.tertiary)
                     .frame(width: plotLeading - 6, alignment: .trailing)
                     .position(x: (plotLeading - 6) / 2, y: y)
@@ -10744,7 +10970,7 @@ private struct ModelUsageAreaChart: View {
             ZStack(alignment: .topLeading) {
                 ForEach(axisIndices, id: \.self) { index in
                     Text(axisDateText(referenceBuckets[index].date))
-                        .font(.system(size: 8.5, weight: .medium))
+                        .appFont(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
@@ -10944,7 +11170,7 @@ struct UsageHeatmapCard: View {
                 HStack(spacing: 6) {
                     Spacer()
                     Text(language.text("少", "Less"))
-                        .font(.system(size: 9, weight: .medium))
+                        .appFont(.caption)
                         .foregroundStyle(.secondary)
                     ForEach(0..<5, id: \.self) { level in
                         RoundedRectangle(cornerRadius: 3, style: .continuous)
@@ -10952,7 +11178,7 @@ struct UsageHeatmapCard: View {
                             .frame(width: heatmapCellSize, height: heatmapCellSize)
                     }
                     Text(language.text("多", "More"))
-                        .font(.system(size: 9, weight: .medium))
+                        .appFont(.caption)
                         .foregroundStyle(.secondary)
                 }
                 .padding(.top, 4)
@@ -11016,7 +11242,7 @@ struct UsageHeatmapView: View {
                 ZStack(alignment: .topLeading) {
                     ForEach(monthMarkers) { marker in
                         Text(marker.title)
-                            .font(.system(size: 9, weight: .medium))
+                            .appFont(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -11033,7 +11259,7 @@ struct UsageHeatmapView: View {
                 VStack(alignment: .trailing, spacing: cellSpacing) {
                     ForEach(0..<7, id: \.self) { index in
                         Text(weekdayLabel(index))
-                            .font(.system(size: 8.5, weight: .medium))
+                            .appFont(.caption)
                             .foregroundStyle(.secondary)
                             .frame(width: weekdayLabelWidth, height: cellSize, alignment: .trailing)
                     }
@@ -11255,16 +11481,16 @@ struct ModelActivityOverviewCard: View {
     private func activityRow(title: String, value: String, detail: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(title)
-                .font(.system(size: 9.5, weight: .medium))
+                .appFont(.footnote)
                 .foregroundStyle(.secondary)
-                .frame(width: 62, alignment: .leading)
+                .frame(minWidth: 66, alignment: .leading)
             Text(value)
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .appFont(.calloutMetric)
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
             Spacer(minLength: 4)
             Text(detail)
-                .font(.system(size: 9, weight: .medium))
+                .appFont(.caption)
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
@@ -11448,7 +11674,7 @@ struct ProjectActivityOverview: View {
 
                         VStack(alignment: .leading, spacing: 5) {
                             Text(language.text("最近活跃", "Recent activity"))
-                                .font(.system(size: 10, weight: .semibold))
+                                .appFont(.callout)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
 
@@ -11475,11 +11701,12 @@ struct ProjectActivityRow: View {
     var breakdownHelp: String? = nil
     let language: WidgetLanguage
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
 
     var body: some View {
         HStack(alignment: .center, spacing: 7) {
             Image(systemName: "folder.fill")
-                .font(.system(size: 8.5, weight: .semibold))
+                .font(typography.iconFont(.caption))
                 .foregroundStyle(visualTokens.data.series[1].color)
                 .frame(width: 18, height: 18)
                 .background(
@@ -11489,10 +11716,10 @@ struct ProjectActivityRow: View {
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(project.name)
-                    .font(.system(size: 10, weight: .semibold))
+                    .appFont(.callout)
                     .lineLimit(1)
                 Text(projectDetail)
-                    .font(.system(size: 8.5, weight: .medium))
+                    .appFont(.footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -11500,8 +11727,7 @@ struct ProjectActivityRow: View {
             Spacer(minLength: 6)
 
             Text(formatTokens(project.tokens))
-                .font(.system(size: 10, weight: .bold, design: .rounded))
-                .monospacedDigit()
+                .appFont(.calloutMetric)
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
         }
@@ -11570,20 +11796,19 @@ struct ProjectUsageRow: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(project.name)
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .appFont(.body)
                         .lineLimit(1)
                     Text(projectDetail)
-                        .font(.system(size: 8.5, weight: .medium))
+                        .appFont(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 6)
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(formatTokens(project.tokens))
-                        .font(.system(size: 11, weight: .bold, design: .rounded))
-                        .monospacedDigit()
+                        .appFont(.calloutMetric)
                     Text(projectSecondaryValue)
-                        .font(.system(size: 8.5, weight: .medium))
+                        .appFont(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
@@ -11676,6 +11901,7 @@ struct ToolUsageRow: View {
     let maxCalls: Int
     let language: WidgetLanguage
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
 
     private var progress: Double {
         guard maxCalls > 0 else { return 0 }
@@ -11686,7 +11912,7 @@ struct ToolUsageRow: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 7) {
                 Image(systemName: toolCategoryIcon(tool.category))
-                    .font(.system(size: 9, weight: .bold))
+                    .font(typography.iconFont(.caption))
                     .foregroundStyle(visualTokens.data.series[0].color)
                     .frame(width: 18, height: 18)
                     .background(
@@ -11695,19 +11921,18 @@ struct ToolUsageRow: View {
                     )
                 VStack(alignment: .leading, spacing: 1) {
                     Text(tool.name)
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .appFont(.callout, design: .rounded)
                         .lineLimit(1)
                     Text(localizedToolCategory(tool.category, language: language))
-                        .font(.system(size: 8.5, weight: .medium))
+                        .appFont(.footnote)
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 6)
                 VStack(alignment: .trailing, spacing: 1) {
                     Text(language.text("\(tool.callCount) 次", "\(tool.callCount)x"))
-                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                        .monospacedDigit()
+                        .appFont(.calloutMetric)
                     Text(tool.estimatedTokens.map { language.text("估算 \(formatTokens($0))", "est. \(formatTokens($0))") } ?? "--")
-                        .font(.system(size: 8.5, weight: .medium))
+                        .appFont(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
@@ -11804,6 +12029,7 @@ struct SkillUsageRow: View {
     let maxLoads: Int
     let language: WidgetLanguage
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
 
     private var progress: Double {
         guard maxLoads > 0 else { return 0 }
@@ -11814,7 +12040,7 @@ struct SkillUsageRow: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 7) {
                 Image(systemName: "puzzlepiece.extension.fill")
-                    .font(.system(size: 9, weight: .bold))
+                    .font(typography.iconFont(.caption))
                     .foregroundStyle(visualTokens.data.series[1].color)
                     .frame(width: 18, height: 18)
                     .background(
@@ -11823,20 +12049,19 @@ struct SkillUsageRow: View {
                     )
                 VStack(alignment: .leading, spacing: 1) {
                     Text(skill.name)
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .appFont(.callout, design: .rounded)
                         .lineLimit(1)
                     Text(skillDetail)
-                        .font(.system(size: 8.5, weight: .medium))
+                        .appFont(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 6)
                 VStack(alignment: .trailing, spacing: 1) {
                     Text(language.text("\(skill.loadCount) 次", "\(skill.loadCount)x"))
-                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                        .monospacedDigit()
+                        .appFont(.calloutMetric)
                     Text(staticTokenText)
-                        .font(.system(size: 8.5, weight: .medium))
+                        .appFont(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
@@ -11895,18 +12120,19 @@ struct AnalyticsEmptyState: View {
     let systemName: String
     let title: String
     let detail: String
+    @Environment(\.typography) private var typography
 
     var body: some View {
         VStack(spacing: 7) {
             Image(systemName: systemName)
-                .font(.system(size: 17, weight: .semibold))
+                .font(typography.iconFont(.metricEmphasis))
                 .foregroundStyle(.tertiary)
             Text(title)
-                .font(.system(size: 11, weight: .semibold))
+                .appFont(.bodyEmphasis)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             Text(detail)
-                .font(.system(size: 9, weight: .medium))
+                .appFont(.footnote)
                 .foregroundStyle(.tertiary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
@@ -11937,6 +12163,7 @@ struct DashboardCardHeader<Trailing: View>: View {
     let helpTitle: String?
     let helpText: String?
     let trailing: Trailing
+    @Environment(\.typography) private var typography
 
     init(
         title: String,
@@ -11953,13 +12180,14 @@ struct DashboardCardHeader<Trailing: View>: View {
     }
 
     var body: some View {
+        let headerHeight = typography.layout.dashboardCardHeaderHeight
         HStack(alignment: .center, spacing: dashboardCardHeaderSpacing) {
             Image(systemName: systemName)
-                .font(.system(size: dashboardCardIconSize, weight: .semibold))
+                .font(typography.iconFont(.callout))
                 .foregroundStyle(.secondary)
-                .frame(width: dashboardCardIconFrame, height: dashboardCardHeaderHeight)
+                .frame(width: dashboardCardIconFrame, height: headerHeight)
             Text(title)
-                .font(.system(size: dashboardCardTitleSize, weight: .semibold))
+                .appFont(.sectionTitle)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             if let helpText {
@@ -11971,13 +12199,14 @@ struct DashboardCardHeader<Trailing: View>: View {
             Spacer(minLength: dashboardCardHeaderSpacing)
             trailing
         }
-        .frame(height: dashboardCardHeaderHeight, alignment: .center)
+        .frame(height: headerHeight, alignment: .center)
     }
 }
 
 struct DashboardCardHelpButton: View {
     let title: String
     let helpText: String
+    @Environment(\.typography) private var typography
 
     @State private var isHovered = false
     @State private var isPinned = false
@@ -11999,9 +12228,9 @@ struct DashboardCardHelpButton: View {
         } label: {
             Label(title, systemImage: isPinned ? "info.circle.fill" : "info.circle")
                 .labelStyle(.iconOnly)
-                .font(.system(size: 10, weight: .medium))
+                .font(typography.iconFont(.footnote))
                 .foregroundStyle(isPinned ? .secondary : .tertiary)
-                .frame(width: dashboardHelpButtonSize, height: dashboardCardHeaderHeight)
+                .frame(width: dashboardHelpButtonSize, height: typography.layout.dashboardCardHeaderHeight)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -12013,11 +12242,11 @@ struct DashboardCardHelpButton: View {
         ) {
             VStack(alignment: .leading, spacing: dashboardHelpPopoverSpacing) {
                 Label(title, systemImage: "info.circle.fill")
-                    .font(.system(size: dashboardCardTitleSize, weight: .semibold))
+                    .appFont(.sectionTitle)
                     .foregroundStyle(.primary)
 
                 Text(helpText)
-                    .font(.system(size: dashboardHelpBodySize, weight: .regular))
+                    .appFont(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -12038,34 +12267,34 @@ struct TaskBoardColumnView: View {
     var pendingLabel: String = ""
     let onOpenSession: (String) -> Bool
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.typography) private var typography
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: taskColumnIcon(column.id, viewScope: viewScope))
-                    .font(.system(size: 10, weight: .bold))
+                    .font(typography.iconFont(.callout))
                     .foregroundStyle(taskAccentForegroundColor(column.id, viewScope: viewScope, colorScheme: colorScheme))
                 Text(localizedTaskColumnTitle(column.id, viewScope: viewScope, language: language))
-                    .font(.system(size: 11, weight: .semibold))
+                    .appFont(.sectionTitle)
                     .lineLimit(1)
                 Text(dataAvailable ? "\(column.count)" : "--")
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
+                    .appFont(.footnoteMetric)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 4)
             }
-            .frame(height: dashboardCardHeaderHeight, alignment: .center)
+            .frame(height: typography.layout.dashboardCardHeaderHeight, alignment: .center)
             .help(localizedTaskColumnHelp(column.id, viewScope: viewScope, language: language))
             .accessibilityElement(children: .combine)
 
             if column.items.isEmpty {
                 VStack(spacing: 5) {
                     Image(systemName: "circle.dashed")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(typography.iconFont(.sectionTitle))
                         .foregroundStyle(.secondary)
                     Text(dataAvailable ? language.text("暂无", "No items") : pendingLabel)
                         .multilineTextAlignment(.center)
-                        .font(.system(size: 10, weight: .medium))
+                        .appFont(.footnote)
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity)
@@ -12082,7 +12311,7 @@ struct TaskBoardColumnView: View {
                 }
                 if column.count > column.items.count {
                     Text(language.text("+ \(column.count - column.items.count) 项", "+ \(column.count - column.items.count) more"))
-                        .font(.system(size: 10, weight: .medium))
+                        .appFont(.footnote)
                         .foregroundStyle(.secondary)
                         .padding(.top, 2)
                         .padding(.leading, 6)
@@ -12147,10 +12376,10 @@ struct TaskIssueCard: View {
     private var cardSurface: some View {
         VStack(alignment: .leading, spacing: hidesWorkspaceDetail ? 5 : 6) {
             Text(item.title)
-                .font(.system(size: 11, weight: .semibold))
+                .appFont(.body)
                 .lineLimit(2)
                 .minimumScaleFactor(0.9)
-                .frame(minHeight: hidesWorkspaceDetail ? 16 : 28, alignment: .topLeading)
+                .frame(minHeight: hidesWorkspaceDetail ? 18 : 30, alignment: .topLeading)
 
             if !hidesWorkspaceDetail {
                 HStack(spacing: 5) {
@@ -12165,14 +12394,14 @@ struct TaskIssueCard: View {
                             .lineLimit(1)
                     }
                 }
-                .font(.system(size: 9, weight: .medium))
+                .appFont(.footnote)
                 .foregroundStyle(.secondary)
-                .frame(height: 13)
+                .frame(minHeight: 15)
             }
 
             if sessionOpenFailed {
                 Text(language.text("无法打开 Codex Session", "Could not open Codex session"))
-                    .font(.system(size: 9, weight: .medium))
+                    .appFont(.footnote)
                     .foregroundStyle(FixedVisualPalette.statusWarning)
             }
 
@@ -12188,27 +12417,24 @@ struct TaskIssueCard: View {
                 if hidesWorkspaceDetail {
                     if let tokens = item.tokens, tokens > 0 {
                         Text(formatTokens(tokens))
-                            .font(.system(size: 8.5, weight: .medium, design: .rounded))
-                            .monospacedDigit()
+                            .appFont(.captionMetric)
                             .foregroundStyle(.tertiary)
                             .lineLimit(1)
                     }
                     if let timeText = localizedTaskTime(item, language: language) {
                         Text(timeText)
-                            .font(.system(size: 8.5, weight: .medium))
+                            .appFont(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                 } else {
                     Text(item.code)
-                        .font(.system(size: 8, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
+                        .appFont(.captionMetric)
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
                     if let tokens = item.tokens, tokens > 0 {
                         Text(formatTokens(tokens))
-                            .font(.system(size: 8, weight: .medium, design: .rounded))
-                            .monospacedDigit()
+                            .appFont(.captionMetric)
                             .foregroundStyle(.tertiary)
                             .lineLimit(1)
                     }
@@ -12286,13 +12512,14 @@ struct TaskChip: View {
     let text: String
     let displayState: TaskDisplayState
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.typography) private var typography
 
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: chipIcon)
-                .font(.system(size: 8, weight: .bold))
+                .font(typography.iconFont(.caption, scale: 0.9))
             Text(text)
-                .font(.system(size: 9, weight: .bold, design: .rounded))
+                .appFont(.captionMetric)
                 .lineLimit(1)
         }
         .foregroundStyle(chipForegroundColor)
@@ -12371,11 +12598,10 @@ struct InfoChip: View {
     var body: some View {
         HStack(spacing: 5) {
             Text(title)
-                .font(.system(size: 9, weight: .medium))
+                .appFont(.caption)
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.system(size: 10, weight: .semibold, design: .rounded))
-                .monospacedDigit()
+                .appFont(.captionMetric)
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 5)
@@ -12398,12 +12624,11 @@ struct MetricTile: View {
                     .fill(tint)
                     .frame(width: 6, height: 6)
                 Text(title)
-                    .font(.system(size: 10, weight: .semibold))
+                    .appFont(.footnote)
                     .foregroundStyle(.secondary)
             }
             Text(value)
-                .font(.system(size: 16, weight: .bold, design: .rounded))
-                .monospacedDigit()
+                .appFont(.metricEmphasis)
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
         }
@@ -13645,6 +13870,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     private var paletteLibraryWindow: NSWindow?
     private var codexReaderGalleryWindow: NSWindow?
     private var updatePromptWindow: NSWindow?
+    private var externalToolPromptWindow: NSWindow?
+    private let externalToolPromptModel = ExternalToolAuthPromptModel()
     private var titlebarToolbarController: NSTitlebarAccessoryViewController?
     private var statusItem: NSStatusItem?
     private var statusPopover: NSPopover?
@@ -13713,6 +13940,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         updateStore.onClosePromptWindow = { [weak self] in
             self?.closeUpdatePromptWindow()
         }
+        ExternalToolInstallService.liquidGlassPresenter = { [weak self] request in
+            self?.openExternalToolAuthPromptWindow(request: request)
+        }
         updateStore.startAutomaticCheck()
         codexReaderStore.onRequestPopoverCloseBeforeConfirmation = { [weak self] in
             self?.closeStatusPopover()
@@ -13733,7 +13963,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     }
 
     private func createMainWindow() {
-        let width = UsageWidgetView.widgetDefaultWidth
+        let initialMinWidth = TypographyLayoutMetrics.resolve(for: settings.fontSizeLevel).widgetMinWidth
+        let width = max(UsageWidgetView.widgetDefaultWidth, initialMinWidth)
         let height = UsageWidgetView.widgetDefaultHeight
         let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let origin = CGPoint(
@@ -13743,7 +13974,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
 
         let mainWindow = MainAppWindow(contentRect: NSRect(origin: origin, size: CGSize(width: width, height: height)))
         mainWindow.delegate = self
-        mainWindow.minSize = CGSize(width: UsageWidgetView.widgetMinWidth, height: UsageWidgetView.widgetMinHeight)
+        mainWindow.minSize = CGSize(width: initialMinWidth, height: UsageWidgetView.widgetMinHeight)
         mainWindow.maxSize = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         mainWindow.contentMinSize = mainWindow.minSize
         mainWindow.contentMaxSize = mainWindow.maxSize
@@ -13840,6 +14071,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
 
     func applicationDidBecomeActive(_ notification: Notification) {
         updateTaskBoardPollingActivity()
+        store.recheckAntigravityCLIOnAppActivate()
+        codexReaderStore.recheckOnAppActivate()
     }
 
     func applicationDidHide(_ notification: Notification) {
@@ -13882,6 +14115,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             codexReaderStore.releaseGalleryArtworkCache()
         } else if closedWindow === updatePromptWindow {
             updateStore.handlePromptWindowClosed()
+        } else if closedWindow === externalToolPromptWindow {
+            externalToolPromptModel.clear()
+            ExternalToolInstallService.markPromptClosed()
         }
     }
 
@@ -14002,6 +14238,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         window.level = (!inFullScreen && settings.keepMainWindowOnTop) ? .floating : .normal
     }
 
+    private func applyTypographyWindowMetrics(for sizeLevel: AppFontSizeLevel) {
+        let layout = TypographyLayoutMetrics.resolve(for: sizeLevel)
+        if let mainWindow = window {
+            let minSize = CGSize(width: layout.widgetMinWidth, height: UsageWidgetView.widgetMinHeight)
+            mainWindow.minSize = minSize
+            mainWindow.contentMinSize = minSize
+            if !mainWindow.styleMask.contains(.fullScreen), mainWindow.frame.width < layout.widgetMinWidth {
+                var frame = mainWindow.frame
+                let delta = layout.widgetMinWidth - frame.width
+                frame.size.width = layout.widgetMinWidth
+                if let screen = mainWindow.screen?.visibleFrame {
+                    frame.origin.x = max(screen.minX, min(frame.origin.x - delta * 0.5, screen.maxX - frame.width))
+                }
+                mainWindow.setFrame(frame, display: true, animate: true)
+            }
+        }
+        if let settingsWindow {
+            var frame = settingsWindow.frame
+            if abs(frame.width - layout.settingsWindowWidth) > 0.5 {
+                let delta = layout.settingsWindowWidth - frame.width
+                frame.size.width = layout.settingsWindowWidth
+                frame.origin.x -= delta * 0.5
+                settingsWindow.setFrame(frame, display: true, animate: true)
+            }
+        }
+    }
+
     @objc private func openSettingsFromMenu() {
         openSettingsWindow()
     }
@@ -14112,8 +14375,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         closeStatusPopover()
 
         if settingsWindow == nil {
+            let targetWidth = TypographyLayoutMetrics.resolve(for: settings.fontSizeLevel).settingsWindowWidth
             let settingsWindow = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 480, height: 620),
+                contentRect: NSRect(x: 0, y: 0, width: targetWidth, height: 640),
                 styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
                 backing: .buffered,
                 defer: false
@@ -14313,6 +14577,78 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         updatePromptWindow?.orderOut(nil)
     }
 
+    private func openExternalToolAuthPromptWindow(request: ExternalToolAuthPromptRequest) {
+        closeStatusPopover()
+        externalToolPromptModel.present(request)
+
+        if externalToolPromptWindow == nil {
+            let promptWindow = NSWindow(
+                contentRect: NSRect(
+                    x: 0,
+                    y: 0,
+                    width: ExternalToolAuthPromptView.windowWidth,
+                    height: ExternalToolAuthPromptView.windowHeight
+                ),
+                styleMask: [.titled, .closable, .fullSizeContentView],
+                backing: .buffered,
+                defer: false
+            )
+            promptWindow.titleVisibility = .hidden
+            promptWindow.titlebarAppearsTransparent = true
+            promptWindow.isReleasedWhenClosed = false
+            promptWindow.isOpaque = false
+            promptWindow.backgroundColor = .clear
+            promptWindow.hasShadow = true
+            promptWindow.isMovableByWindowBackground = true
+            promptWindow.acceptsMouseMovedEvents = true
+            promptWindow.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+            promptWindow.delegate = self
+            promptWindow.contentView = GlassHostingContainer(
+                rootView: ExternalToolAuthPromptView(
+                    settings: settings,
+                    model: externalToolPromptModel,
+                    onClose: { [weak self] in
+                        self?.closeExternalToolAuthPromptWindow()
+                    }
+                ),
+                cornerRadius: 20
+            )
+            self.externalToolPromptWindow = promptWindow
+        }
+
+        guard let externalToolPromptWindow else { return }
+        externalToolPromptWindow.title = settings.language.text("组件安装授权", "Tool Installation")
+        let inFullScreen = isMainWindowFullScreenOrTransitioning || (window?.styleMask.contains(.fullScreen) == true)
+        externalToolPromptWindow.level = (!inFullScreen && settings.keepMainWindowOnTop) ? .floating : .normal
+        let anchorWindow = (codexReaderGalleryWindow?.isVisible == true ? codexReaderGalleryWindow : nil) ?? window
+        if let anchorWindow, anchorWindow.isVisible {
+            let anchorFrame = anchorWindow.frame
+            let promptSize = externalToolPromptWindow.frame.size
+            var origin = NSPoint(
+                x: anchorFrame.midX - promptSize.width / 2,
+                y: anchorFrame.midY - promptSize.height / 2
+            )
+            if let screenFrame = (anchorWindow.screen ?? NSScreen.main)?.visibleFrame {
+                origin.x = min(max(origin.x, screenFrame.minX + 12), max(screenFrame.minX + 12, screenFrame.maxX - promptSize.width - 12))
+                origin.y = min(max(origin.y, screenFrame.minY + 12), max(screenFrame.minY + 12, screenFrame.maxY - promptSize.height - 12))
+            }
+            externalToolPromptWindow.setFrameOrigin(origin)
+        } else {
+            externalToolPromptWindow.center()
+        }
+        if externalToolPromptWindow.isMiniaturized {
+            externalToolPromptWindow.deminiaturize(nil)
+        }
+        externalToolPromptWindow.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func closeExternalToolAuthPromptWindow() {
+        externalToolPromptWindow?.orderOut(nil)
+        externalToolPromptModel.clear()
+        ExternalToolInstallService.markPromptClosed()
+    }
+
     private func observeSettings() {
         settings.$keepMainWindowOnTop
             .receive(on: RunLoop.main)
@@ -14345,6 +14681,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             .sink { [weak self] _ in
                 self?.lastRenderedStatusItemPaletteIdentity = nil
                 self?.updateStatusItem()
+            }
+            .store(in: &cancellables)
+
+        settings.$fontSizeLevel
+            .receive(on: RunLoop.main)
+            .sink { [weak self] sizeLevel in
+                self?.applyTypographyWindowMetrics(for: sizeLevel)
             }
             .store(in: &cancellables)
 
@@ -14526,19 +14869,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         store.setStatusPopoverVisible(false)
     }
 
-    private var isMainWindowCurrentlyActive: Bool {
+    private var isMainWindowVisibleOnScreen: Bool {
         guard let window else { return false }
         return window.isVisible
             && !window.isMiniaturized
-            && window.isKeyWindow
             && window.isOnActiveSpace
             && window.occlusionState.contains(.visible)
-            && NSApp.isActive
             && !NSApp.isHidden
     }
 
+    private var isMainWindowCurrentlyActive: Bool {
+        guard let window else { return false }
+        return isMainWindowVisibleOnScreen
+            && window.isKeyWindow
+            && NSApp.isActive
+    }
+
     private func updateTaskBoardPollingActivity() {
+        let visibleOnScreen = isMainWindowVisibleOnScreen
         let mainWindowActive = isMainWindowCurrentlyActive
+        store.setMainWindowVisibleOnScreen(visibleOnScreen)
         store.setMainWindowActive(mainWindowActive)
         if mainWindowActive {
             presentPendingAutomaticUpdatePromptIfNeeded()
@@ -14838,6 +15188,10 @@ struct codexUMain {
             exit(PaletteCatalogSelfTest.run() ? 0 : 1)
         }
 
+        if CommandLine.arguments.contains("--self-test-typography") {
+            exit(TypographySelfTest.run() ? 0 : 1)
+        }
+
         if let previewIndex = CommandLine.arguments.firstIndex(of: "--render-palette-previews"),
            CommandLine.arguments.indices.contains(previewIndex + 1) {
             _ = NSApplication.shared
@@ -14957,6 +15311,9 @@ struct codexUMain {
         }
         if CommandLine.arguments.contains("--self-test-runtime-fast-sources") {
             exit(RuntimeFastSourceSelfTest.run() ? 0 : 1)
+        }
+        if CommandLine.arguments.contains("--diagnose-sources") {
+            exit(SourceDiagnosticsCommand.run())
         }
         if CommandLine.arguments.contains("--dump-json") {
             dumpJSON(MultiRuntimeUsageReader().load())

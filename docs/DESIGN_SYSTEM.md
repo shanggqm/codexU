@@ -62,10 +62,15 @@ codexU 是一个 macOS 菜单栏和桌面工作型工具。它应该安静、清
 
 ### 字体
 
-- 使用系统字体和系统文本层级。
-- 关键数值使用圆角数字风格和等宽数字，减少刷新跳动。
+- 使用系统字体和系统文本层级，严格对齐 macOS Human Interface Guidelines 基准（默认正文 `13pt Regular`、`Callout 12pt`、`Subheadline 11pt`、最低硬地板 `Caption 10pt`，禁止在主界面使用低于 `10pt` 的字号）。
+- 所有主窗口、浮窗、设置页与弹窗文字统一通过 `@Environment(\.typography)`（`ResolvedTypographyTokens`）解析，不散落硬编码字号与字重。
+- 在设置页提供且仅提供两个四级离散刻度滑杆：
+  - **字体大小**：`紧凑（12pt 正文）/ 标准（13pt 正文，默认）/ 舒适（14pt 正文）/ 大号（15.5pt 正文）`，主概览上下双带、2×2 指标块与脉搏带高度按档位查表联动，保持「全部」与单端切换零纵向跳动。
+  - **字体字重**：`纤细（Light）/ 标准（Regular，默认）/ 清晰（Medium）/ 加粗（Bold）`，按语义角色联动平移整套字重阶梯；默认档正文使用 `Regular`、大数值使用 `Medium`、分区标题使用 `Semibold`，对齐 `SF Pro` 与 `PingFang SC` 共同原生字重区间，并遵循 macOS 系统无障碍「粗体文本（`legibilityWeight`）」。
+- 关键数值使用圆角数字风格（`.rounded`）和等宽数字（`.monospacedDigit()`），减少刷新跳动。
 - 小字号文字使用 `.secondary` 或 `.tertiary` 语义色；时间、项目、状态等必要信息不得使用低对比度 `.tertiary`。
 - 不使用随窗口宽度连续缩放的字体。
+- 菜单栏状态栏图标（`NSStatusItem`）受系统高度与防抖动宽度契约约束，Reader 阅读样式画廊的文档样张区独立展示阅读主题字体，两者均不纳入双滑杆。
 - 标题、数值、说明、标签必须有稳定层级，不用同一字号硬撑所有信息。
 
 ## 布局原则

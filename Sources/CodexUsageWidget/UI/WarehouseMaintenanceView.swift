@@ -66,7 +66,7 @@ struct WarehouseMaintenanceSettingsRows: View {
                 HStack(spacing: 6) {
                     if cleanupDone {
                         Text(language.text("已清理", "Cleaned"))
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .appFont(.calloutMetric)
                             .foregroundStyle(FixedVisualPalette.statusSuccess)
                     } else if confirmCleanup {
                         WarehouseActionButton(
@@ -168,9 +168,9 @@ private struct WarehouseActionButton: View {
         Button(action: action) {
             HStack(spacing: 4) {
                 Image(systemName: systemName)
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .appFont(.footnote)
                 Text(title)
-                    .font(.system(size: 11, weight: .semibold))
+                    .appFont(.callout)
                     .lineLimit(1)
             }
             .foregroundStyle(isDisabled ? Color.secondary.opacity(0.55) : (tint ?? Color.secondary))
@@ -201,7 +201,7 @@ private struct WarehouseIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 10.5, weight: .semibold))
+                .appFont(.footnote)
                 .foregroundStyle(.secondary)
                 .frame(width: 26, height: 26)
                 .background(

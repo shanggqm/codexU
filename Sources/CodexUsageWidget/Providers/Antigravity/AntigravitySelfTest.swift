@@ -710,6 +710,126 @@ enum AntigravitySelfTest {
             failures.append("SSD symlink Antigravity self-test threw: \(error)")
         }
 
+        // 10. transcript_full.jsonl fallback, dangling symlink / EPERM access diagnostics, and AppSupport detection
+        do {
+            let fm = FileManager.default
+            let root = fm.temporaryDirectory
+                .appendingPathComponent("codexu-ag-access-\(UUID().uuidString)", isDirectory: true)
+            let lockedTarget = root.appendingPathComponent("locked-ssd-brain", isDirectory: true)
+            defer {
+                _ = Darwin.chmod(lockedTarget.path, 0o700)
+                try? fm.removeItem(at: root)
+            }
+
+            // 10a. Conversation with ONLY transcript_full.jsonl (no transcript.jsonl) must still aggregate
+            let fullHome = root.appendingPathComponent("full-only-home", isDirectory: true)
+            let fullLogs = fullHome.appendingPathComponent(
+                ".gemini/antigravity/brain/conv-full-only/.system_generated/logs",
+                isDirectory: true
+            )
+            try fm.createDirectory(at: fullLogs, withIntermediateDirectories: true)
+            let now = Date()
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let ts = iso.string(from: now.addingTimeInterval(-90))
+            let fullLine = "{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"\(ts)\",\"model\":\"gemini-4-neon-high\",\"input_tokens\":400,\"cache_read_tokens\":100,\"output_tokens\":50}\n"
+            try Data(fullLine.utf8).write(to: fullLogs.appendingPathComponent("transcript_full.jsonl"))
+            let fullCtx = RuntimeLoadContext(
+                now: now,
+                homeDirectory: fullHome,
+                cacheDirectory: root.appendingPathComponent("cache-full", isDirectory: true),
+                statistics: StatisticsContext(preference: .default, now: now)
+            )
+            let fullSynced = try WarehouseScheduler.runBoundedSync(context: fullCtx, deadlineSeconds: 8, mode: .dailyReconcile)
+            expect(
+                fullSynced.antigravity?.lifetimeTokens == 550,
+                "transcript_full.jsonl fallback must yield 550 tokens (got \(fullSynced.antigravity?.lifetimeTokens ?? -1))"
+            )
+
+            // 10b. Dangling ~/.gemini/antigravity symlink must report .danglingSymlink and still detect Antigravity
+            let danglingHome = root.appendingPathComponent("dangling-home", isDirectory: true)
+            try fm.createDirectory(at: danglingHome.appendingPathComponent(".gemini", isDirectory: true), withIntermediateDirectories: true)
+            let unmountedTarget = root.appendingPathComponent("Volumes/UnmountedSSD/antigravity", isDirectory: true)
+            try fm.createSymbolicLink(
+                at: danglingHome.appendingPathComponent(".gemini/antigravity", isDirectory: true),
+                withDestinationURL: unmountedTarget
+            )
+            let danglingState = AntigravitySourceRoots.inspectPrimaryAccess(home: danglingHome)
+            if case .danglingSymlink(let target) = danglingState {
+                expect(target.hasSuffix("Volumes/UnmountedSSD/antigravity"), "Dangling target path should match symlink target, got \(target)")
+            } else {
+                failures.append("Expected .danglingSymlink for unmounted symlink target, got \(danglingState)")
+            }
+            let danglingDetected = RuntimeAvailabilityDetector.detect(
+                homeDirectory: danglingHome,
+                environment: ["PATH": ""],
+                includeSystemInstallLocations: false,
+                codexExecutableResolved: { false },
+                antigravityExecutableResolved: { false }
+            )
+            expect(danglingDetected.contains(.antigravity), "RuntimeAvailabilityDetector must detect Antigravity when ~/.gemini/antigravity is a dangling symlink")
+
+            // 10c. ~/Library/Application Support/Antigravity detects Antigravity without CLI or ~/.gemini
+            let appSupportHome = root.appendingPathComponent("appsupport-home", isDirectory: true)
+            try fm.createDirectory(
+                at: appSupportHome.appendingPathComponent("Library/Application Support/Antigravity", isDirectory: true),
+                withIntermediateDirectories: true
+            )
+            let appSupportDetected = RuntimeAvailabilityDetector.detect(
+                homeDirectory: appSupportHome,
+                environment: ["PATH": ""],
+                includeSystemInstallLocations: false,
+                codexExecutableResolved: { false },
+                antigravityExecutableResolved: { false }
+            )
+            expect(appSupportDetected.contains(.antigravity), "RuntimeAvailabilityDetector must detect Antigravity via ~/Library/Application Support/Antigravity")
+
+            // 10d. Permission-denied brain directory reports .permissionDenied and preserves existing cursors
+            if Darwin.geteuid() != 0 {
+                let deniedHome = root.appendingPathComponent("denied-home", isDirectory: true)
+                let deniedAG = deniedHome.appendingPathComponent(".gemini/antigravity", isDirectory: true)
+                try fm.createDirectory(at: deniedAG, withIntermediateDirectories: true)
+                try fm.createDirectory(at: lockedTarget.appendingPathComponent("conv-1/.system_generated/logs", isDirectory: true), withIntermediateDirectories: true)
+                try Data(fullLine.utf8).write(to: lockedTarget.appendingPathComponent("conv-1/.system_generated/logs/transcript.jsonl"))
+                try fm.createSymbolicLink(at: deniedAG.appendingPathComponent("brain", isDirectory: true), withDestinationURL: lockedTarget)
+
+                let deniedCtx = RuntimeLoadContext(
+                    now: now,
+                    homeDirectory: deniedHome,
+                    cacheDirectory: root.appendingPathComponent("cache-denied", isDirectory: true),
+                    statistics: StatisticsContext(preference: .default, now: now)
+                )
+                let initialSynced = try WarehouseScheduler.runBoundedSync(context: deniedCtx, deadlineSeconds: 8, mode: .dailyReconcile)
+                expect(initialSynced.antigravity?.lifetimeTokens == 550, "Pre-lock Antigravity sync should ingest 550 tokens")
+
+                // Lock directory (000) to simulate EACCES/EPERM from macOS TCC
+                guard Darwin.chmod(lockedTarget.path, 0o000) == 0 else {
+                    throw CocoaError(.fileWriteNoPermission)
+                }
+                let deniedState = AntigravitySourceRoots.inspectPrimaryAccess(home: deniedHome)
+                if case .permissionDenied = deniedState {
+                    // Expected
+                } else {
+                    failures.append("Expected .permissionDenied when brain target is chmod 000, got \(deniedState)")
+                }
+
+                // Re-running detect while brain is unreadable must NOT mark existing cursors disappeared
+                let store = try WarehouseStore(directory: WarehouseStore.warehouseDirectory(context: deniedCtx))
+                let known = try store.allCursorDigests()
+                let det = try WarehouseChangeDetector().detect(
+                    context: deniedCtx,
+                    previous: WarehouseStatFingerprint(),
+                    knownCursors: known,
+                    mode: .dailyReconcile
+                )
+                expect(!det.scanComplete, "Scan must report incomplete when brain directory is unreadable")
+                expect(det.disappearedPKs.isEmpty, "Unreadable brain directory must never mark existing cursors missing_preserved")
+                _ = Darwin.chmod(lockedTarget.path, 0o700)
+            }
+        } catch {
+            failures.append("Antigravity access/fallback self-test threw: \(error)")
+        }
+
         if failures.isEmpty {
             print("antigravity self-test passed")
             return true

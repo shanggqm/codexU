@@ -16,16 +16,17 @@ struct OverviewVisualHeader: View {
                     Text(title)
                 }
             }
-            .font(.system(size: 9, weight: .semibold))
+            .appFont(.callout)
             .foregroundStyle(.secondary)
+            .lineLimit(1)
 
             Spacer(minLength: 2)
 
             if let badge {
                 Text(badge)
-                    .font(.system(size: 8, weight: .bold, design: .rounded))
+                    .appFont(.captionMetric)
                     .foregroundStyle(visualTokens.accent.primary.color)
-                    .padding(.horizontal, 5)
+                    .padding(.horizontal, 5.5)
                     .padding(.vertical, 2)
                     .background(
                         Capsule(style: .continuous)
@@ -33,12 +34,13 @@ struct OverviewVisualHeader: View {
                     )
             }
         }
-        .frame(height: 16, alignment: .center)
+        .frame(minHeight: 18, alignment: .center)
     }
 }
 
 struct OverviewPlaceholderGlyph: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.typography) private var typography
     let systemName: String
 
     var body: some View {
@@ -51,7 +53,7 @@ struct OverviewPlaceholderGlyph: View {
                     lineWidth: 2
                 )
             Image(systemName: systemName)
-                .font(.system(size: 18, weight: .semibold))
+                .font(typography.iconFont(.metricEmphasis))
                 .foregroundStyle(FixedVisualPalette.secondaryText(colorScheme))
         }
         .frame(width: 44, height: 44)
@@ -61,6 +63,7 @@ struct OverviewPlaceholderGlyph: View {
 
 struct LeadershipCommandRadiusButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.typography) private var typography
     let snapshot: LeadershipDashboardSnapshot
     let language: WidgetLanguage
     let visualEnergyMode: VisualEnergyMode
@@ -71,8 +74,9 @@ struct LeadershipCommandRadiusButton: View {
     private var today: LeadershipReport? { snapshot.todayReport }
 
     var body: some View {
+        let layout = typography.layout
         Button(action: action) {
-            VStack(spacing: overviewColumnVerticalSpacing) {
+            VStack(spacing: layout.overviewColumnVerticalSpacing) {
                 ZStack {
                     LeadershipCommandRadiusGraphic(
                         level: displayTitle?.level ?? 0,
@@ -86,7 +90,7 @@ struct LeadershipCommandRadiusButton: View {
                         language: language,
                         emptyTitle: language.text("记录建立中", "Building history"),
                         imageSize: 58,
-                        plaqueWidth: 95
+                        plaqueWidth: max(98, layout.overviewLeadershipColumnWidth * 0.64)
                     )
 
                     VStack(spacing: 0) {
@@ -98,9 +102,9 @@ struct LeadershipCommandRadiusButton: View {
                         Spacer()
                     }
                 }
-                .frame(width: overviewVisualCanvasHeight, height: overviewVisualCanvasHeight)
+                .frame(width: layout.overviewLeadershipColumnWidth, height: layout.overviewVisualCanvasHeight)
 
-                VStack(spacing: overviewFactRowSpacing) {
+                VStack(spacing: layout.overviewFactRowSpacing) {
                     HStack(spacing: 4) {
                         OverviewFactTile(
                             systemName: "sparkles",
@@ -126,9 +130,9 @@ struct LeadershipCommandRadiusButton: View {
                         )
                     }
                 }
-                .frame(width: 154, height: overviewBottomBandHeight, alignment: .top)
+                .frame(width: layout.overviewLeadershipColumnWidth, height: layout.overviewBottomBandHeight, alignment: .top)
             }
-            .frame(width: 154, height: overviewContentHeight, alignment: .top)
+            .frame(width: layout.overviewLeadershipColumnWidth, height: layout.overviewContentHeight, alignment: .top)
             .contentShape(Rectangle())
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(accessibilitySummary)
@@ -176,32 +180,33 @@ struct LeadershipCommandRadiusButton: View {
 
 struct OverviewFactTile: View {
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
     let systemName: String
     let value: String
     let label: String
 
     var body: some View {
-        VStack(spacing: 2.5) {
-            HStack(spacing: 4) {
+        VStack(spacing: 2) {
+            HStack(spacing: 3.5) {
                 Image(systemName: systemName)
-                    .font(.system(size: 8.5, weight: .bold))
+                    .font(typography.iconFont(.caption, scale: 0.92))
                     .foregroundStyle(visualTokens.accent.primary.color)
                 Text(value)
-                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                    .monospacedDigit()
+                    .appFont(.calloutMetric)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.68)
+                    .minimumScaleFactor(0.72)
             }
             Text(label)
-                .font(.system(size: 8.5, weight: .medium))
+                .appFont(.footnote)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.84)
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 5)
         .frame(
             maxWidth: .infinity,
-            minHeight: overviewFactTileHeight,
-            maxHeight: overviewFactTileHeight,
+            minHeight: typography.layout.overviewFactTileHeight,
+            maxHeight: typography.layout.overviewFactTileHeight,
             alignment: .center
         )
         .background(
@@ -472,10 +477,10 @@ private struct LeadershipBadgeLockup: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.72)
                 }
-                .font(.system(size: 10, weight: .bold, design: .rounded))
+                .appFont(.captionMetric)
                 .foregroundStyle(Color.white)
                 .padding(.horizontal, 8)
-                .frame(width: plaqueWidth, height: 22)
+                .frame(width: plaqueWidth, height: 23)
                 .background(
                     Capsule(style: .continuous)
                         .fill(FixedVisualPalette.leadershipPlaqueFill(colorScheme))
@@ -489,7 +494,7 @@ private struct LeadershipBadgeLockup: View {
                 OverviewPlaceholderGlyph(systemName: "person.3.fill")
 
                 Text(emptyTitle)
-                    .font(.system(size: 10, weight: .semibold))
+                    .appFont(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.72)
@@ -587,6 +592,7 @@ struct LeadershipDashboardPanel: View {
 
 private struct LeadershipRankProgressHeader: View {
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
     let score: Int?
     let title: LeadershipTitle?
     let language: WidgetLanguage
@@ -615,7 +621,7 @@ private struct LeadershipRankProgressHeader: View {
                                 )
                                 .opacity(title == nil || isCurrent ? 1 : 0.72)
                             Text(localizedLeadershipTitle(rankTitle, language: language))
-                                .font(.system(size: 8.2, weight: isCurrent ? .bold : .semibold, design: .rounded))
+                                .font(typography.font(isCurrent ? .captionMetric : .caption, design: .rounded))
                                 .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.72)
@@ -674,8 +680,7 @@ private struct LeadershipRankProgressHeader: View {
                             )
                     }
                     Text(score.map { "\($0) / 100" } ?? "-- / 100")
-                        .font(.system(size: 8.5, weight: .heavy, design: .rounded))
-                        .monospacedDigit()
+                        .appFont(.captionMetric)
                         .foregroundStyle(score == nil || normalizedScore < 0.09 ? visualTokens.accent.primaryStrong.color : Color.white)
                         .shadow(color: Color.black.opacity(score == nil ? 0 : 0.28), radius: 1, y: 0.5)
                         .position(x: scorePosition, y: 8)
@@ -685,12 +690,12 @@ private struct LeadershipRankProgressHeader: View {
 
             HStack(spacing: 6) {
                 Text(language.text("当前", "Current"))
+                    .appFont(.caption)
                     .foregroundStyle(.secondary)
                 Text(currentTitle)
-                    .fontWeight(.bold)
+                    .appFont(.captionMetric)
                 Spacer(minLength: 0)
             }
-            .font(.system(size: 8, weight: .semibold, design: .rounded))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -755,6 +760,7 @@ private struct LeadershipPeriodControl: View {
 private struct LeadershipMiniSegments<Option: Identifiable & Equatable>: View where Option.ID: Hashable {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
     @Binding var selection: Option
     let options: [Option]
     let label: (Option) -> String
@@ -766,11 +772,11 @@ private struct LeadershipMiniSegments<Option: Identifiable & Equatable>: View wh
                     selection = option
                 } label: {
                     Text(label(option))
-                        .font(.system(size: 10, weight: selection == option ? .semibold : .medium))
+                        .font(typography.font(selection == option ? .footnoteMetric : .footnote, design: .default))
                         .foregroundStyle(selection == option ? Color.white : Color.secondary)
                         .lineLimit(1)
                         .padding(.horizontal, 10)
-                        .frame(height: 24)
+                        .frame(minHeight: 24)
                         .background(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .fill(selection == option ? visualTokens.accent.primary.color : Color.clear)
@@ -799,7 +805,7 @@ private struct LeadershipDimensionCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             Label(language.text("等级分值明细", "Rank score detail"), systemImage: "slider.horizontal.3")
-                .font(.system(size: 10, weight: .semibold))
+                .appFont(.sectionTitle)
                 .foregroundStyle(.secondary)
 
             ForEach(LeadershipDimensionKind.allCases) { kind in
@@ -818,6 +824,7 @@ private struct LeadershipDimensionCard: View {
 
 private struct LeadershipDimensionRow: View {
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
     let dimension: LeadershipDimension?
     let kind: LeadershipDimensionKind
     let language: WidgetLanguage
@@ -825,20 +832,19 @@ private struct LeadershipDimensionRow: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: icon)
-                .font(.system(size: 10, weight: .semibold))
+                .font(typography.iconFont(.footnote))
                 .foregroundStyle(visualTokens.data.series[colorIndex].color)
                 .frame(width: 17)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(title)
-                        .font(.system(size: 10, weight: .semibold))
+                        .appFont(.callout)
                     Text(summary)
-                        .font(.system(size: 8, weight: .medium))
+                        .appFont(.caption)
                         .foregroundStyle(.tertiary)
                     Spacer(minLength: 4)
                     Text(dimension.map { String(format: "%.0f", $0.score) } ?? "--")
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
-                        .monospacedDigit()
+                        .appFont(.calloutMetric)
                 }
                 GeometryReader { geometry in
                     ZStack(alignment: .leading) {
@@ -928,6 +934,7 @@ private struct LeadershipFactStrip: View {
 
 private struct LeadershipFactTile: View {
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
     let systemName: String
     let label: String
     let value: String
@@ -935,23 +942,22 @@ private struct LeadershipFactTile: View {
     var body: some View {
         HStack(spacing: 7) {
             Image(systemName: systemName)
-                .font(.system(size: 10, weight: .semibold))
+                .font(typography.iconFont(.footnote))
                 .foregroundStyle(visualTokens.accent.primary.color)
                 .frame(width: 22, height: 22)
                 .background(Circle().fill(visualTokens.accent.primary.color.opacity(0.11)))
             VStack(alignment: .leading, spacing: 1) {
                 Text(value)
-                    .font(.system(size: 13, weight: .bold, design: .rounded))
-                    .monospacedDigit()
+                    .appFont(.metricEmphasis)
                 Text(label)
-                    .font(.system(size: 8, weight: .medium))
+                    .appFont(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 9)
-        .frame(maxWidth: .infinity, minHeight: 45)
+        .frame(maxWidth: .infinity, minHeight: 48)
         .cardBackground(cornerRadius: 9)
         .accessibilityElement(children: .combine)
     }
@@ -959,6 +965,7 @@ private struct LeadershipFactTile: View {
 
 private struct LeadershipWorkforceChartCard: View {
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
     let report: LeadershipReport
     let language: WidgetLanguage
     @State private var hoveredIndex: Int?
@@ -967,7 +974,7 @@ private struct LeadershipWorkforceChartCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Label(language.text("AI 工时", "AI hours"), systemImage: "chart.xyaxis.line")
-                    .font(.system(size: 10, weight: .semibold))
+                    .appFont(.sectionTitle)
                     .foregroundStyle(.secondary)
                 Spacer()
                 LeadershipChartLegend(language: language)
@@ -1050,7 +1057,7 @@ private struct LeadershipWorkforceChartCard: View {
             if shouldShowDateLabel(at: index, count: points.count) {
                 context.draw(
                     Text(dayLabel(point.day))
-                        .font(.system(size: 7, weight: .medium, design: .rounded))
+                        .font(typography.font(.captionMetric))
                         .foregroundColor(.secondary),
                     at: CGPoint(x: x, y: size.height - 6),
                     anchor: .center
@@ -1168,7 +1175,7 @@ private struct LeadershipChartLegend: View {
             LeadershipLegendMark(color: color, style: style)
                 .frame(width: 13, height: 7)
             Text(title)
-                .font(.system(size: 7.5, weight: .medium))
+                .appFont(.caption)
                 .foregroundStyle(.tertiary)
         }
     }
@@ -1214,7 +1221,7 @@ private struct LeadershipWorkforceTooltip: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(dayLabel)
-                .font(.system(size: 9, weight: .bold, design: .rounded))
+                .appFont(.footnoteMetric)
             tooltipRow(color: visualTokens.accent.primary.color, label: language.text("AI 工时", "AI hours"), value: leadershipHours(point.aiHours))
             tooltipRow(color: visualTokens.accent.primaryStrong.color, label: "Agent", value: "\(point.agentCount)")
             tooltipRow(color: visualTokens.data.series[1].color, label: language.text("峰值并发", "Peak"), value: "\(point.peakConcurrency)×")
@@ -1236,12 +1243,11 @@ private struct LeadershipWorkforceTooltip: View {
         HStack(spacing: 5) {
             Circle().fill(color).frame(width: 5, height: 5)
             Text(label)
-                .font(.system(size: 8, weight: .medium))
+                .appFont(.caption)
                 .foregroundStyle(.secondary)
             Spacer(minLength: 6)
             Text(value)
-                .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                .monospacedDigit()
+                .appFont(.captionMetric)
         }
     }
 
@@ -1261,11 +1267,11 @@ private struct LeadershipProjectCard: View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
                 Label(language.text("项目贡献", "Project contribution"), systemImage: "folder.fill")
-                    .font(.system(size: 10, weight: .semibold))
+                    .appFont(.sectionTitle)
                     .foregroundStyle(.secondary)
                 Spacer()
                 Text("\(report.projectCount)")
-                    .font(.system(size: 9, weight: .bold, design: .rounded))
+                    .appFont(.captionMetric)
                     .foregroundStyle(.tertiary)
             }
 
@@ -1277,14 +1283,14 @@ private struct LeadershipProjectCard: View {
                     Text(language.text("AI 工时", "AI hours")).frame(width: 58, alignment: .trailing)
                     Text(language.text("自主工时", "Autonomous")).frame(width: 58, alignment: .trailing)
                 }
-                .font(.system(size: 7.5, weight: .medium))
+                .appFont(.caption)
                 .foregroundStyle(.tertiary)
             }
 
             if report.projects.isEmpty {
                 Spacer()
                 Text(language.text("暂无可信项目记录", "No trusted project history"))
-                    .font(.system(size: 9, weight: .medium))
+                    .appFont(.footnote)
                     .foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity)
                 Spacer()
@@ -1292,24 +1298,22 @@ private struct LeadershipProjectCard: View {
                 ForEach(Array(report.projects.prefix(5).enumerated()), id: \.element.id) { index, project in
                     HStack(spacing: 7) {
                         Text("\(index + 1)")
-                            .font(.system(size: 8, weight: .bold, design: .rounded))
+                            .appFont(.captionMetric)
                             .foregroundStyle(index == 0 ? visualTokens.accent.primary.color : Color.secondary)
-                            .frame(width: 14)
+                            .frame(width: 16)
                         Text(project.projectName)
-                            .font(.system(size: 9, weight: .semibold))
+                            .appFont(.footnote)
                             .lineLimit(1)
                         Spacer(minLength: 4)
                         Text("\(project.agentCount)")
-                            .font(.system(size: 8, weight: .medium, design: .rounded))
+                            .appFont(.captionMetric)
                             .foregroundStyle(.tertiary)
                             .frame(width: 48, alignment: .trailing)
                         Text(leadershipHours(project.aiHours))
-                            .font(.system(size: 9, weight: .bold, design: .rounded))
-                            .monospacedDigit()
+                            .appFont(.footnoteMetric)
                             .frame(width: 58, alignment: .trailing)
                         Text(leadershipHours(project.autonomousHours))
-                            .font(.system(size: 8, weight: .medium, design: .rounded))
-                            .monospacedDigit()
+                            .appFont(.captionMetric)
                             .foregroundStyle(.secondary)
                             .frame(width: 58, alignment: .trailing)
                     }
@@ -1326,16 +1330,17 @@ private struct LeadershipProjectCard: View {
 
 private struct LeadershipEmptyState: View {
     let language: WidgetLanguage
+    @Environment(\.typography) private var typography
 
     var body: some View {
         VStack(spacing: 8) {
             Image(systemName: "chart.bar.xaxis")
-                .font(.system(size: 24, weight: .semibold))
+                .font(typography.iconFont(.heroMetric))
                 .foregroundStyle(.tertiary)
             Text(language.text("正在建立 AI 领导力记录", "Building AI leadership history"))
-                .font(.system(size: 12, weight: .semibold))
+                .appFont(.sectionTitle)
             Text(language.text("仅使用本机可验证的结构化事件，缺失数据不会记为 0。", "Only verifiable local events are used; missing data is never treated as zero."))
-                .font(.system(size: 10, weight: .medium))
+                .appFont(.footnote)
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)

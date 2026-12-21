@@ -20,6 +20,7 @@ struct HomeLoadStatus: Equatable {
     var isTodayPending: Bool = false
     var missingSources: Int = 0
     var isBackfilling: Bool = false
+    var pendingBackfillSources: Int = 0
 
     var isWaiting: Bool { phase == .waiting || phase == .refreshing }
 
@@ -59,6 +60,12 @@ struct HomeLoadStatus: Equatable {
             return language.text("上次结果 · 更新中", "Previous result · updating")
         case .ready:
             if isBackfilling {
+                if pendingBackfillSources > 0 {
+                    return language.text(
+                        "今日已同步 · 历史补齐中（剩 \(pendingBackfillSources)）",
+                        "Today synced · backfilling (\(pendingBackfillSources) left)"
+                    )
+                }
                 return language.text("今日已同步 · 历史补齐中", "Today synced · backfilling history")
             }
             if missingSources > 0 {
@@ -68,6 +75,11 @@ struct HomeLoadStatus: Equatable {
         case .cached:
             return language.text("上次结果", "Previous result")
         case .background:
+            if pendingBackfillSources > 0 {
+                return observedAt == nil
+                    ? language.text("历史补全中（剩 \(pendingBackfillSources)）", "Preparing history (\(pendingBackfillSources) left)")
+                    : language.text("上次完整结果 · 历史补全中（剩 \(pendingBackfillSources)）", "Last complete result · backfilling (\(pendingBackfillSources) left)")
+            }
             return observedAt == nil
                 ? language.text("历史统计正在补全", "History is being prepared")
                 : language.text("上次完整结果 · 历史补全中", "Last complete result · preparing history")
@@ -114,6 +126,7 @@ struct HomeLoadStatus: Equatable {
         let hasDetails = statuses.contains(where: \.hasDetails)
         let missingSources = statuses.reduce(0) { $0 + $1.missingSources }
         let isBackfilling = statuses.contains(where: \.isBackfilling)
+        let pendingBackfillSources = statuses.reduce(0) { $0 + $1.pendingBackfillSources }
         let withData = statuses.filter { $0.observedAt != nil || $0.hasDetails }
         let isTodayPending = !withData.isEmpty && withData.allSatisfy(\.isTodayPending)
         let historyError: UsageIndexError? = (observedAt == nil && !hasDetails)
@@ -127,7 +140,8 @@ struct HomeLoadStatus: Equatable {
             historyError: historyError,
             isTodayPending: isTodayPending,
             missingSources: missingSources,
-            isBackfilling: isBackfilling
+            isBackfilling: isBackfilling,
+            pendingBackfillSources: pendingBackfillSources
         )
     }
 }

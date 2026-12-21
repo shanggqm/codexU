@@ -159,8 +159,7 @@ struct TodayInferencePerformanceCard: View {
 
             if let performance {
                 Text(periodSummaryText(performance))
-                    .font(.system(size: 10, weight: .medium, design: .rounded))
-                    .monospacedDigit()
+                    .appFont(.footnoteMetric)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -232,14 +231,14 @@ struct TodayInferencePerformanceCard: View {
         }
         return HStack(spacing: 10) {
             Image(systemName: "chart.dots.scatter")
-                .font(.system(size: 17, weight: .semibold))
+                .appFont(.metricEmphasis)
                 .foregroundStyle(.tertiary)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                    .font(.system(size: 11, weight: .semibold))
+                    .appFont(.bodyEmphasis)
                     .foregroundStyle(.secondary)
                 Text(detail)
-                    .font(.system(size: 9, weight: .medium))
+                    .appFont(.footnote)
                     .foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -253,17 +252,17 @@ struct TodayInferencePerformanceCard: View {
     private var compactEmptyState: some View {
         HStack(spacing: 10) {
             Image(systemName: "chart.dots.scatter")
-                .font(.system(size: 17, weight: .semibold))
+                .appFont(.metricEmphasis)
                 .foregroundStyle(.tertiary)
             VStack(alignment: .leading, spacing: 3) {
                 Text(emptyStateTitle)
-                    .font(.system(size: 11, weight: .semibold))
+                    .appFont(.bodyEmphasis)
                     .foregroundStyle(.secondary)
                 Text(language.text(
                     "完成带推理强度的 Codex 调用后，本机会持续记录",
                     "This Mac keeps recording completed Codex calls with reasoning effort"
                 ))
-                    .font(.system(size: 9, weight: .medium))
+                    .appFont(.footnote)
                     .foregroundStyle(.tertiary)
             }
             Spacer(minLength: 0)
@@ -288,6 +287,7 @@ struct TodayInferencePerformanceCard: View {
 private struct InferenceReasoningScaleControl: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
     @Binding var selection: InferenceReasoningBarScale
     let language: WidgetLanguage
 
@@ -298,11 +298,11 @@ private struct InferenceReasoningScaleControl: View {
                     selection = scale
                 } label: {
                     Text(label(for: scale))
-                        .font(.system(size: 9, weight: selection == scale ? .semibold : .medium))
+                        .font(typography.font(selection == scale ? .footnoteMetric : .footnote, design: .default))
                         .foregroundStyle(selection == scale ? Color.white : Color.secondary)
                         .lineLimit(1)
                         .padding(.horizontal, 8)
-                        .frame(height: 22)
+                        .frame(minHeight: 23)
                         .background(
                             RoundedRectangle(cornerRadius: 5, style: .continuous)
                                 .fill(selection == scale ? visualTokens.accent.primary.color : Color.clear)
@@ -334,6 +334,7 @@ private struct InferenceReasoningScaleControl: View {
 private struct InferencePeriodControl: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
     @Binding var selection: ModelInferencePeriod
     let language: WidgetLanguage
 
@@ -344,11 +345,11 @@ private struct InferencePeriodControl: View {
                     selection = period
                 } label: {
                     Text(label(for: period))
-                        .font(.system(size: 9, weight: selection == period ? .semibold : .medium))
+                        .font(typography.font(selection == period ? .footnoteMetric : .footnote, design: .default))
                         .foregroundStyle(selection == period ? Color.white : Color.secondary)
                         .lineLimit(1)
                         .padding(.horizontal, 8)
-                        .frame(height: 22)
+                        .frame(minHeight: 23)
                         .background(
                             RoundedRectangle(cornerRadius: 5, style: .continuous)
                                 .fill(selection == period ? visualTokens.accent.primary.color : Color.clear)
@@ -388,6 +389,7 @@ private struct InferencePerformanceScatterPlot: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoveredGroupID: String?
     @State private var hoverAnchor: CGPoint = .zero
@@ -593,7 +595,7 @@ private struct InferencePerformanceScatterPlot: View {
 
     private func labelText(_ group: ModelInferencePerformanceGroup) -> some View {
         Text("\(shortModelName(group.model)) · \(displayEffort(group.effort))")
-            .font(.system(size: 8.5, weight: .semibold, design: .rounded))
+            .appFont(.captionMetric)
             .foregroundStyle(.secondary)
             .lineLimit(1)
     }
@@ -625,8 +627,7 @@ private struct InferencePerformanceScatterPlot: View {
             Text(language.text("P50 完整调用耗时", "P50 full-call duration"))
                 .position(x: plotLeft + width - 60, y: plotTop + height + 12)
         }
-        .font(.system(size: 8.5, weight: .semibold, design: .rounded))
-        .monospacedDigit()
+        .appFont(.captionMetric)
         .foregroundStyle(.secondary)
         .frame(width: size.width, height: size.height)
         .accessibilityHidden(true)
@@ -819,6 +820,7 @@ private struct InferenceReasoningShareView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoveredGroupID: String?
     @State private var hoverAnchor: CGPoint = .zero
@@ -934,18 +936,17 @@ private struct InferenceReasoningShareView: View {
     private func summaryStat(label: String, value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
             Text(label)
-                .font(.system(size: 9, weight: .medium))
+                .appFont(.footnote)
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.system(size: 10, weight: .bold, design: .rounded))
-                .monospacedDigit()
+                .appFont(.footnoteMetric)
                 .foregroundStyle(.primary)
         }
     }
 
     private var summarySeparator: some View {
         Text("·")
-            .font(.system(size: 9, weight: .semibold))
+            .appFont(.caption)
             .foregroundStyle(.tertiary)
             .accessibilityHidden(true)
     }
@@ -960,7 +961,7 @@ private struct InferenceReasoningShareView: View {
                 )
                 .frame(width: 9, height: 6)
             Text(label)
-                .font(.system(size: 8.5, weight: .medium))
+                .appFont(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
@@ -981,17 +982,17 @@ private struct InferenceReasoningShareView: View {
                     .fill(color.opacity(isFirstInModelGroup ? 0.95 : 0.65))
                     .frame(width: 6, height: 6)
                 Text(shortModelName(group.model))
-                    .font(.system(size: 9.5, weight: isFirstInModelGroup ? .semibold : .medium, design: .rounded))
+                    .font(typography.font(isFirstInModelGroup ? .footnoteMetric : .footnote, design: .rounded))
                     .foregroundStyle(isFirstInModelGroup ? .primary : .secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 4)
                 Text(formattedModelInferenceEffort(group.effort))
-                    .font(.system(size: 8.5, weight: .semibold, design: .rounded))
+                    .appFont(.captionMetric)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .padding(.horizontal, 5)
-                    .frame(height: 16)
+                    .padding(.horizontal, 5.5)
+                    .frame(minHeight: 18)
                     .background(
                         Capsule(style: .continuous)
                             .fill(FixedVisualPalette.controlFill(colorScheme))
@@ -1112,16 +1113,14 @@ private struct InferenceReasoningShareView: View {
         case .share:
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(formatPercentage(group.reasoningTokenShare))
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .monospacedDigit()
+                    .appFont(.footnoteMetric)
                     .foregroundStyle(.primary)
-                    .frame(width: 34, alignment: .trailing)
+                    .frame(minWidth: 36, alignment: .trailing)
                 Text(language.text(
                     "均 \(formatCompactTokens(group.averageReasoningTokensPerCall)) / \(formatCompactTokens(group.averageOutputTokensPerCall))",
                     "avg \(formatCompactTokens(group.averageReasoningTokensPerCall)) / \(formatCompactTokens(group.averageOutputTokensPerCall))"
                 ))
-                .font(.system(size: 8.5, weight: .medium, design: .rounded))
-                .monospacedDigit()
+                .appFont(.captionMetric)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.82)
@@ -1130,18 +1129,16 @@ private struct InferenceReasoningShareView: View {
         case .averagePerCall:
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("\(formatCompactTokens(group.averageReasoningTokensPerCall)) tok")
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .monospacedDigit()
+                    .appFont(.footnoteMetric)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.84)
-                    .frame(width: 58, alignment: .trailing)
+                    .frame(width: 60, alignment: .trailing)
                 Text(language.text(
                     "\(formatPercentage(group.reasoningTokenShare)) · \(group.callCount)次",
                     "\(formatPercentage(group.reasoningTokenShare)) · \(group.callCount)"
                 ))
-                .font(.system(size: 8.5, weight: .medium, design: .rounded))
-                .monospacedDigit()
+                .appFont(.captionMetric)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.82)
@@ -1157,15 +1154,14 @@ private struct InferenceReasoningShareView: View {
                     Spacer(minLength: 0)
                 }
                 Text(axisTickLabel(step: index))
-                    .font(.system(size: 8, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
+                    .appFont(.captionMetric)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         }
         .padding(.leading, labelColumnWidth + 8 + rowHorizontalPadding)
         .padding(.trailing, readoutColumnWidth + 8 + rowHorizontalPadding)
-        .frame(height: 12)
+        .frame(minHeight: 14)
         .accessibilityHidden(true)
     }
 

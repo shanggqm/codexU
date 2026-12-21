@@ -32,6 +32,7 @@ struct InferenceDriftMonitorCard: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
     @State private var selectedComboID: String = ""
     @State private var hourlyMode: InferenceDriftHourlyMode = .risk
     @State private var trendGranularity: InferenceDriftTrendGranularity = .daily
@@ -82,11 +83,10 @@ struct InferenceDriftMonitorCard: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
                             Text(language.text("24h 时段分布", "24h rhythm"))
-                                .font(.system(size: 10, weight: .semibold))
+                                .appFont(.calloutMetric, design: .default)
                                 .foregroundStyle(.primary)
                             Text(hourlyQuickSummary(for: drift))
-                                .font(.system(size: 9, weight: .medium, design: .rounded))
-                                .monospacedDigit()
+                                .appFont(.footnoteMetric)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
@@ -115,11 +115,10 @@ struct InferenceDriftMonitorCard: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
                             Text(language.text("行为趋势", "Behavior trend"))
-                                .font(.system(size: 10, weight: .semibold))
+                                .appFont(.calloutMetric, design: .default)
                                 .foregroundStyle(.primary)
                             Text(trendQuickSummary(for: drift))
-                                .font(.system(size: 9, weight: .medium, design: .rounded))
-                                .monospacedDigit()
+                                .appFont(.footnoteMetric)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
@@ -134,13 +133,13 @@ struct InferenceDriftMonitorCard: View {
                         if activeTrendBuckets.isEmpty {
                             HStack(spacing: 8) {
                                 Image(systemName: "clock")
-                                    .font(.system(size: 12, weight: .semibold))
+                                    .appFont(.callout)
                                     .foregroundStyle(.tertiary)
                                 Text(language.text(
                                     "今日暂无该组合分小时样本，可切至「跨日」查看近期趋势",
                                     "No intraday calls for this group today; switch to Daily to view recent trend"
                                 ))
-                                .font(.system(size: 9.5, weight: .medium))
+                                .appFont(.footnote)
                                 .foregroundStyle(.secondary)
                             }
                             .frame(maxWidth: .infinity, minHeight: 84, alignment: .center)
@@ -195,15 +194,15 @@ struct InferenceDriftMonitorCard: View {
                     .fill(inferenceModelColor(active.model, tokens: visualTokens))
                     .frame(width: 6, height: 6)
                 Text("\(shortModelName(active.model)) · \(formattedModelInferenceEffort(active.effort))")
-                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                    .appFont(.footnoteMetric)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
+                    .font(typography.iconFont(.caption, scale: 0.9))
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 8)
-            .frame(height: 22)
+            .frame(minHeight: 23)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(FixedVisualPalette.controlFill(colorScheme))
@@ -225,12 +224,11 @@ struct InferenceDriftMonitorCard: View {
                     .fill(tone)
                     .frame(width: 6, height: 6)
                 Text(verdictBadgeText(for: drift))
-                    .font(.system(size: 9, weight: .bold, design: .rounded))
-                    .monospacedDigit()
+                    .appFont(.captionMetric)
                     .foregroundStyle(tone)
             }
             .padding(.horizontal, 7)
-            .frame(height: 18)
+            .frame(minHeight: 19)
             .background(
                 Capsule(style: .continuous)
                     .fill(tone.opacity(colorScheme == .dark ? 0.18 : 0.12))
@@ -241,7 +239,7 @@ struct InferenceDriftMonitorCard: View {
             )
 
             Text(verdictHeadline(for: drift))
-                .font(.system(size: 9.5, weight: .semibold))
+                .appFont(.footnote)
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -249,13 +247,12 @@ struct InferenceDriftMonitorCard: View {
             Spacer(minLength: 6)
 
             Text(verdictRightMeta(for: drift))
-                .font(.system(size: 9, weight: .medium, design: .rounded))
-                .monospacedDigit()
+                .appFont(.captionMetric)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
         .padding(.horizontal, 9)
-        .frame(height: 28)
+        .frame(minHeight: 30)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(FixedVisualPalette.surfaceTrack)
@@ -427,11 +424,11 @@ struct InferenceDriftMonitorCard: View {
                     selection.wrappedValue = option
                 } label: {
                     Text(label(option))
-                        .font(.system(size: 8.5, weight: selection.wrappedValue == option ? .semibold : .medium))
+                        .font(typography.font(selection.wrappedValue == option ? .captionMetric : .caption, design: .default))
                         .foregroundStyle(selection.wrappedValue == option ? Color.white : Color.secondary)
                         .lineLimit(1)
-                        .padding(.horizontal, 6)
-                        .frame(height: 18)
+                        .padding(.horizontal, 6.5)
+                        .frame(minHeight: 20)
                         .background(
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
                                 .fill(selection.wrappedValue == option ? visualTokens.accent.primary.color : Color.clear)
@@ -524,7 +521,7 @@ private struct InferenceHourlyRhythmPlot: View {
 
                     if span.length >= 3 {
                         Text(language.text("美区白天", "US peak"))
-                            .font(.system(size: 7.5, weight: .semibold))
+                            .appFont(.caption)
                             .foregroundStyle(FixedVisualPalette.statusWarning.opacity(0.82))
                             .position(x: xStart + spanW / 2, y: plotTop + 7)
                             .allowsHitTesting(false)
@@ -545,8 +542,7 @@ private struct InferenceHourlyRhythmPlot: View {
                         style: StrokeStyle(lineWidth: 0.8, dash: [3, 3])
                     )
                     Text(yTickLabel(tickValue))
-                        .font(.system(size: 8, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
+                        .appFont(.captionMetric)
                         .foregroundStyle(.secondary)
                         .position(x: plotLeft - 15, y: y)
                 }
@@ -600,8 +596,7 @@ private struct InferenceHourlyRhythmPlot: View {
 
                     if hour % 3 == 0 || hour == 23 {
                         Text(String(format: "%02dh", hour))
-                            .font(.system(size: 8, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
+                            .appFont(.captionMetric)
                             .foregroundStyle(.secondary)
                             .position(x: centerX, y: plotTop + height + 10)
                             .allowsHitTesting(false)
@@ -803,7 +798,7 @@ private struct InferenceDriftDualTrackPlot: View {
             ZStack(alignment: .topLeading) {
                 // Track 1 header & bounds
                 Text(language.text("流速 (tok/s)", "Speed (tok/s)"))
-                    .font(.system(size: 8, weight: .semibold))
+                    .appFont(.caption)
                     .foregroundStyle(.secondary)
                     .position(x: plotLeft + 34, y: track1Top - 7)
 
@@ -816,8 +811,7 @@ private struct InferenceDriftDualTrackPlot: View {
                     }
                     .stroke(FixedVisualPalette.cardStroke(colorScheme, elevated: true), style: StrokeStyle(lineWidth: 0.8, dash: [3, 3]))
                     Text("\(Int(val.rounded()))")
-                        .font(.system(size: 8, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
+                        .appFont(.captionMetric)
                         .foregroundStyle(.secondary)
                         .position(x: plotLeft - 16, y: y)
                 }
@@ -845,7 +839,7 @@ private struct InferenceDriftDualTrackPlot: View {
 
                 // Track 2 header & bounds
                 Text(language.text("思考占比 (%)", "Reasoning share (%)"))
-                    .font(.system(size: 8, weight: .semibold))
+                    .appFont(.caption)
                     .foregroundStyle(.secondary)
                     .position(x: plotLeft + 38, y: track2Top - 7)
 
@@ -858,8 +852,7 @@ private struct InferenceDriftDualTrackPlot: View {
                     }
                     .stroke(FixedVisualPalette.cardStroke(colorScheme, elevated: true), style: StrokeStyle(lineWidth: 0.8, dash: [3, 3]))
                     Text("\(Int((val * 100).rounded()))%")
-                        .font(.system(size: 8, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
+                        .appFont(.captionMetric)
                         .foregroundStyle(.secondary)
                         .position(x: plotLeft - 16, y: y)
                 }
@@ -920,8 +913,7 @@ private struct InferenceDriftDualTrackPlot: View {
 
                     if idx % labelStride == 0 || idx == count - 1 {
                         Text(bucket.label)
-                            .font(.system(size: 8, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
+                            .appFont(.captionMetric)
                             .foregroundStyle(.secondary)
                             .position(x: cx, y: track2Top + track2Height + 11)
                             .allowsHitTesting(false)
@@ -1041,6 +1033,7 @@ struct InferenceContextLoadCard: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
     @State private var selectedScopeID: String = "all"
     @State private var metricMode: InferenceContextMetricMode = .latency
 
@@ -1074,7 +1067,7 @@ struct InferenceContextLoadCard: View {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 8) {
                                 Text(language.text("上下文体量分桶", "Input context buckets"))
-                                    .font(.system(size: 10, weight: .semibold))
+                                    .appFont(.calloutMetric, design: .default)
                                     .foregroundStyle(.primary)
                                 Spacer(minLength: 4)
                                 bucketLegend
@@ -1108,17 +1101,17 @@ struct InferenceContextLoadCard: View {
                 } else {
                     HStack(spacing: 10) {
                         Image(systemName: "cylinder.split.1x2")
-                            .font(.system(size: 16, weight: .semibold))
+                            .appFont(.metricEmphasis)
                             .foregroundStyle(.tertiary)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(language.text("正在回填上下文与缓存样本", "Backfilling context & cache samples"))
-                                .font(.system(size: 10.5, weight: .semibold))
+                                .appFont(.calloutMetric, design: .default)
                                 .foregroundStyle(.secondary)
                             Text(language.text(
                                 "新采集及回填完成的 Codex 调用将自动展示分桶耗时与掉缓存放大倍率",
                                 "Newly captured and backfilled Codex calls will populate bucket latency and cache-miss impact"
                             ))
-                            .font(.system(size: 9, weight: .medium))
+                            .appFont(.footnote)
                             .foregroundStyle(.tertiary)
                         }
                         Spacer(minLength: 0)
@@ -1160,7 +1153,7 @@ struct InferenceContextLoadCard: View {
                 )
                 .frame(width: 8, height: 6)
             Text(label)
-                .font(.system(size: 8.5, weight: .medium))
+                .appFont(.caption)
                 .foregroundStyle(.secondary)
         }
         .accessibilityHidden(true)
@@ -1183,15 +1176,15 @@ struct InferenceContextLoadCard: View {
         } label: {
             HStack(spacing: 4) {
                 Text(scopeDisplayLabel(active))
-                    .font(.system(size: 9, weight: .semibold, design: .rounded))
+                    .appFont(.captionMetric)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 7.5, weight: .semibold))
+                    .font(typography.iconFont(.caption, scale: 0.9))
                     .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 7)
-            .frame(height: 22)
+            .padding(.horizontal, 7.5)
+            .frame(minHeight: 23)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(FixedVisualPalette.controlFill(colorScheme))
@@ -1219,11 +1212,11 @@ struct InferenceContextLoadCard: View {
                     metricMode = mode
                 } label: {
                     Text(mode == .latency ? "P50 / P90" : language.text("流速", "Speed"))
-                        .font(.system(size: 9, weight: metricMode == mode ? .semibold : .medium))
+                        .font(typography.font(metricMode == mode ? .captionMetric : .caption, design: .default))
                         .foregroundStyle(metricMode == mode ? Color.white : Color.secondary)
                         .lineLimit(1)
                         .padding(.horizontal, 7)
-                        .frame(height: 22)
+                        .frame(minHeight: 23)
                         .background(
                             RoundedRectangle(cornerRadius: 5, style: .continuous)
                                 .fill(metricMode == mode ? visualTokens.accent.primary.color : Color.clear)
@@ -1297,8 +1290,7 @@ private struct InferenceContextBucketPlot: View {
                     }
                     .stroke(FixedVisualPalette.cardStroke(colorScheme, elevated: true), style: StrokeStyle(lineWidth: 0.8, dash: [3, 3]))
                     Text(mode == .latency ? "\(Int(tickVal.rounded()))s" : "\(Int(tickVal.rounded()))")
-                        .font(.system(size: 8, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
+                        .appFont(.captionMetric)
                         .foregroundStyle(.secondary)
                         .position(x: plotLeft - 14, y: y)
                 }
@@ -1329,8 +1321,7 @@ private struct InferenceContextBucketPlot: View {
                             .allowsHitTesting(false)
 
                         Text(formatCompactDuration(bucket.p90DurationSeconds))
-                            .font(.system(size: 8, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
+                            .appFont(.captionMetric)
                             .foregroundStyle(.secondary)
                             .position(x: cx, y: max(plotTop - 5, plotTop + height - p90H - 7))
                             .allowsHitTesting(false)
@@ -1345,22 +1336,20 @@ private struct InferenceContextBucketPlot: View {
                             .allowsHitTesting(false)
 
                         Text(formatCompactRate(bucket.effectiveOutputTokensPerSecond))
-                            .font(.system(size: 8, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
+                            .appFont(.captionMetric)
                             .foregroundStyle(.secondary)
                             .position(x: cx, y: max(plotTop - 5, plotTop + height - tpsH - 7))
                             .allowsHitTesting(false)
                     }
 
                     Text(bucket.label)
-                        .font(.system(size: 8.5, weight: .semibold, design: .rounded))
+                        .appFont(.captionMetric)
                         .foregroundStyle(.primary)
                         .position(x: cx, y: plotTop + height + 10)
                         .allowsHitTesting(false)
 
                     Text(formatPercentInt(bucket.averageCacheHitRate))
-                        .font(.system(size: 7.5, weight: .medium, design: .rounded))
-                        .monospacedDigit()
+                        .appFont(.captionMetric)
                         .foregroundStyle(.secondary)
                         .position(x: cx, y: plotTop + height + 21)
                         .allowsHitTesting(false)
@@ -1484,8 +1473,7 @@ private struct InferenceContextDonutStrip: View {
                             .fill(seg.color.opacity(0.88))
                             .frame(width: 6, height: 6)
                         Text("\(seg.bucket.label) \(formatPercentInt(pct))")
-                            .font(.system(size: 8.5, weight: .medium, design: .rounded))
-                            .monospacedDigit()
+                            .appFont(.captionMetric)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
@@ -1525,17 +1513,17 @@ private struct InferenceCacheImpactColumn: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(language.text("缓存命中影响", "Cache hit impact"))
-                    .font(.system(size: 10, weight: .semibold))
+                    .appFont(.calloutMetric, design: .default)
                     .foregroundStyle(.primary)
                 Spacer(minLength: 4)
                 Text(language.text("≥32K 输入", "≥32K input"))
-                    .font(.system(size: 8.5, weight: .medium, design: .rounded))
+                    .appFont(.captionMetric)
                     .foregroundStyle(.secondary)
             }
 
             if scope.cacheImpactSampleCount == 0 {
                 Text(language.text("当前周期无 ≥32K 输入样本", "No ≥32K input calls in window"))
-                    .font(.system(size: 9, weight: .medium))
+                    .appFont(.footnote)
                     .foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity, minHeight: 112, alignment: .center)
             } else {
@@ -1562,19 +1550,17 @@ private struct InferenceCacheImpactColumn: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Text(cacheTierTitle(kind))
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .appFont(.footnote)
                     .foregroundStyle(.primary)
                 if let tier, scope.cacheImpactSampleCount > 0 {
                     let share = Double(tier.callCount) / Double(scope.cacheImpactSampleCount)
                     Text(formatPercentInt(share))
-                        .font(.system(size: 8.5, weight: .medium, design: .rounded))
-                        .monospacedDigit()
+                        .appFont(.captionMetric)
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 4)
                 Text(multiplierBadge(kind: kind, tier: tier))
-                    .font(.system(size: 9, weight: .bold, design: .rounded))
-                    .monospacedDigit()
+                    .appFont(.captionMetric)
                     .foregroundStyle(tier != nil ? tone : FixedVisualPalette.statusNeutral)
             }
 
@@ -1600,18 +1586,16 @@ private struct InferenceCacheImpactColumn: View {
             if let tier {
                 HStack(spacing: 6) {
                     Text("P50 \(formatCompactDuration(tier.p50DurationSeconds)) · P90 \(formatCompactDuration(tier.p90DurationSeconds))")
-                        .font(.system(size: 8.5, weight: .medium, design: .rounded))
-                        .monospacedDigit()
+                        .appFont(.captionMetric)
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 4)
                     Text("\(formatCompactRate(tier.effectiveOutputTokensPerSecond)) tok/s")
-                        .font(.system(size: 8.5, weight: .medium, design: .rounded))
-                        .monospacedDigit()
+                        .appFont(.captionMetric)
                         .foregroundStyle(.secondary)
                 }
             } else {
                 Text(language.text("暂无记录", "No records"))
-                    .font(.system(size: 8.5, weight: .medium))
+                    .appFont(.caption)
                     .foregroundStyle(.tertiary)
             }
         }
@@ -1624,39 +1608,37 @@ private struct InferenceCacheImpactColumn: View {
                     language.text(" · 均重算 \(formatCompactTokenNumber($0))", " · avg \(formatCompactTokenNumber($0)) uncached")
                 } ?? ""
                 Text(language.text("掉缓存耗时放大", "Cache-miss slowdown"))
-                    .font(.system(size: 8.5, weight: .medium))
+                    .appFont(.caption)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 4)
                 Text("\(String(format: "%.1f×", mult))\(uncachedStr)")
-                    .font(.system(size: 9, weight: .bold, design: .rounded))
-                    .monospacedDigit()
+                    .appFont(.captionMetric)
                     .foregroundStyle(mult >= 2.0 ? FixedVisualPalette.statusDanger : FixedVisualPalette.statusWarning)
                     .lineLimit(1)
             } else if let high = lookup[.high], lookup[.miss] == nil {
                 Text(language.text("长上下文缓存", "Long-ctx cache"))
-                    .font(.system(size: 8.5, weight: .medium))
+                    .appFont(.caption)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 4)
                 Text(language.text(
                     "无掉缓存（\(high.callCount) 次高命中）",
                     "No misses (\(high.callCount) high-hit)"
                 ))
-                .font(.system(size: 9, weight: .semibold, design: .rounded))
-                .monospacedDigit()
+                .appFont(.captionMetric)
                 .foregroundStyle(FixedVisualPalette.statusSuccess)
                 .lineLimit(1)
             } else {
                 Text(language.text("掉缓存样本不足", "Low miss sample"))
-                    .font(.system(size: 8.5, weight: .medium))
+                    .appFont(.caption)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 4)
                 Text(language.text("满 3 次计算倍率", "Needs ≥3 misses"))
-                    .font(.system(size: 8.5, weight: .medium))
+                    .appFont(.caption)
                     .foregroundStyle(.tertiary)
             }
         }
         .padding(.horizontal, 8)
-        .frame(height: 26)
+        .frame(minHeight: 28)
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(FixedVisualPalette.surfaceTrack)

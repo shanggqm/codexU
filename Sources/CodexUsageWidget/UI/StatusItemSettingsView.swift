@@ -78,7 +78,7 @@ struct StatusItemSettingsView: View {
                 preferenceError = nil
             } label: {
                 Label(language.text("恢复默认", "Restore"), systemImage: "arrow.counterclockwise")
-                    .font(.system(size: settingsControlFontSize, weight: .semibold))
+                    .appFont(.calloutMetric, design: .default)
                     .foregroundStyle(visualTokens.selection.foreground.color)
                     .frame(width: settingsAccessoryColumnWidth, height: settingsControlVisualHeight)
                     .background(
@@ -218,6 +218,7 @@ private struct StatusItemPreviewRow: View {
 private struct StatusItemMetricMultiSelectControl: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
     let selectedMetrics: Set<StatusItemMetric>
     let language: WidgetLanguage
     let onToggle: (StatusItemMetric) -> Void
@@ -229,7 +230,7 @@ private struct StatusItemMetricMultiSelectControl: View {
                     onToggle(metric)
                 } label: {
                     Text(label(for: metric))
-                        .font(.system(size: settingsControlFontSize, weight: isSelected(metric) ? .semibold : .medium))
+                        .font(typography.font(isSelected(metric) ? .calloutMetric : .callout, design: .default))
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                         .foregroundStyle(isSelected(metric) ? Color.white : Color.secondary)

@@ -33,7 +33,7 @@ struct PaletteSettingsView: View {
             currentPaletteButton(selectedDescriptor)
             if let notice = settings.paletteFallbackNotice {
                 Text(settings.language.text("配色不可用，已恢复默认", "Palette unavailable; restored to default"))
-                    .font(.system(size: 9, weight: .medium))
+                    .appFont(.caption)
                     .foregroundStyle(FixedVisualPalette.statusWarning)
                     .help(notice.unavailableID)
             }
@@ -49,16 +49,16 @@ struct PaletteSettingsView: View {
                 PaletteSwatches(tokens: tokens, diameter: 10)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(descriptor.displayName)
-                        .font(.system(size: settingsControlFontSize, weight: .semibold))
+                        .appFont(.calloutMetric, design: .default)
                         .foregroundStyle(Color.primary)
                         .lineLimit(1)
                     Text(settings.language.text("查看与选择配色", "Browse and choose palettes"))
-                        .font(.system(size: 8.5, weight: .medium))
+                        .appFont(.caption)
                         .foregroundStyle(Color.secondary)
                 }
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
+                    .appFont(.caption)
                     .foregroundStyle(Color.secondary)
             }
             .padding(.horizontal, 10)
@@ -113,7 +113,7 @@ struct PaletteLibraryView: View {
                         settings.resetPalette()
                     } label: {
                         Image(systemName: "arrow.counterclockwise")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .appFont(.footnote)
                             .frame(width: 26, height: 26)
                             .background(.ultraThinMaterial, in: Circle())
                             .overlay(Circle().strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.48), lineWidth: 0.75))
@@ -177,6 +177,10 @@ struct PaletteLibraryView: View {
             catalog: settings.paletteCatalog,
             paletteID: settings.paletteID,
             appearance: PaletteAppearance(colorScheme)
+        )
+        .appTypography(
+            sizeLevel: settings.fontSizeLevel,
+            weightLevel: settings.fontWeightLevel
         )
         .readableForegroundHierarchy(colorScheme)
     }
@@ -274,10 +278,10 @@ private struct PaletteArtworkCard: View {
 
                 VStack(spacing: 1.5) {
                     Text(descriptor.displayName)
-                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .appFont(.sectionTitle, design: .rounded)
                         .tracking(0.20)
                     Text(sourceLabel)
-                        .font(.system(size: 7.5, weight: .medium, design: .rounded))
+                        .appFont(.caption, design: .rounded)
                         .foregroundStyle(Color.white.opacity(0.84))
                         .lineLimit(1)
                 }
@@ -290,7 +294,7 @@ private struct PaletteArtworkCard: View {
 
                 if selected {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 8, weight: .bold))
+                        .appFont(.caption)
                         .foregroundStyle(Color.white)
                         .frame(width: 19, height: 19)
                         .background(.ultraThinMaterial, in: Circle())

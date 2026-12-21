@@ -1001,6 +1001,95 @@ final class CodexReaderStore: ObservableObject {
         )
     }
 
+    func recheckOnAppActivate() {
+        runOnMain { [weak self] in
+            guard let self else { return }
+            let shouldRecheck = ExternalToolInstallService.consumePendingRecheck(.codexReader)
+                || !self.snapshot.installation.isAvailable
+                || self.snapshot.installation.needsRecommendedUpgrade
+            guard shouldRecheck else { return }
+            self.refresh(forceReloadCatalog: true)
+        }
+    }
+
+    func promptInstallOrUpgradeIfNeeded(beforePrompt: (() -> Void)? = nil) {
+        runOnMain { [weak self] in
+            guard let self else { return }
+            guard self.snapshot.checkedAt != .distantPast else { return }
+            self.requestInstallOrUpgradeOnMain(isAutomatic: true, beforePrompt: beforePrompt)
+        }
+    }
+
+    func requestInstallOrUpgrade(beforePrompt: (() -> Void)? = nil) {
+        runOnMain { [weak self] in
+            guard let self else { return }
+            self.requestInstallOrUpgradeOnMain(isAutomatic: false, beforePrompt: beforePrompt)
+        }
+    }
+
+    private func requestInstallOrUpgradeOnMain(
+        isAutomatic: Bool,
+        beforePrompt: (() -> Void)? = nil
+    ) {
+        let installation = snapshot.installation
+        let tool: ExternalInstallableTool
+        if !installation.isAvailable {
+            tool = .codexReader(isUpgrade: false, currentVersion: nil)
+        } else if installation.needsRecommendedUpgrade {
+            tool = .codexReader(
+                isUpgrade: true,
+                currentVersion: installation.effectiveStartVersionString ?? installation.versionString
+            )
+        } else {
+            guard !isAutomatic else { return }
+            tool = .codexReader(
+                isUpgrade: true,
+                currentVersion: installation.effectiveStartVersionString ?? installation.versionString
+            )
+        }
+
+        if isAutomatic && !ExternalToolInstallService.shouldShowAutomaticPrompt(for: tool) {
+            return
+        }
+
+        let language = settings.language
+        beforePrompt?()
+        DispatchQueue.main.async { [weak self] in
+            let onCopied: () -> Void = { [weak self] in
+                guard let self else { return }
+                self.showToast(
+                    language.text("已复制安装/升级命令", "Install/upgrade command copied"),
+                    isError: false
+                )
+            }
+            let onLaunched: () -> Void = { [weak self] in
+                guard let self else { return }
+                self.showToast(
+                    language.text(
+                        "已在终端启动安装/升级，完成后切回 codexU 自动刷新",
+                        "Started install/upgrade in Terminal; switch back to refresh automatically"
+                    ),
+                    isError: false
+                )
+            }
+            if isAutomatic {
+                ExternalToolInstallService.promptIfNeeded(
+                    tool: tool,
+                    language: language,
+                    onCopiedCommand: onCopied,
+                    onLaunchedTerminal: onLaunched
+                )
+            } else {
+                ExternalToolInstallService.promptExplicit(
+                    tool: tool,
+                    language: language,
+                    onCopiedCommand: onCopied,
+                    onLaunchedTerminal: onLaunched
+                )
+            }
+        }
+    }
+
     func copyInstallCommand(forUpgradeOf client: CodexReaderClient? = nil) {
         runOnMain { [weak self] in
             guard let self else { return }
@@ -1116,8 +1205,8 @@ final class CodexReaderStore: ObservableObject {
         case .showError(let error):
             showToast(error.localizedMessage(language: language), isError: true)
 
-        case .copyUpgradeCommand(let client):
-            copyInstallCommand(forUpgradeOf: client)
+        case .copyUpgradeCommand:
+            requestInstallOrUpgradeOnMain(isAutomatic: false)
 
         case .activateDesktopApp(let client):
             guard let app = snapshot.clientSnapshot(client).desktopApp else { return }

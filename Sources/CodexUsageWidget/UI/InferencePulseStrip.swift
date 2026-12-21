@@ -12,6 +12,7 @@ struct InferencePulseStrip: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovering = false
 
@@ -77,10 +78,10 @@ struct InferencePulseStrip: View {
 
                     if showsCodexScopeChip {
                         Text("Codex")
-                            .font(.system(size: 8.5, weight: .semibold))
+                            .appFont(.caption)
                             .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 5.5)
-                            .frame(height: 17)
+                            .padding(.horizontal, 6)
+                            .frame(minHeight: 19)
                             .background(
                                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                                     .fill(FixedVisualPalette.controlFill(colorScheme))
@@ -100,7 +101,7 @@ struct InferencePulseStrip: View {
                 onOpenInference(summary.comboID)
             } label: {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 9.5, weight: .bold))
+                    .font(typography.iconFont(.caption))
                     .foregroundStyle(isHovering ? .primary : .secondary)
                     .frame(width: 14, height: 24)
                     .contentShape(Rectangle())
@@ -109,7 +110,12 @@ struct InferencePulseStrip: View {
             .accessibilityLabel(language.text("查看推理性能详情", "Open inference performance details"))
         }
         .padding(.horizontal, 11)
-        .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44, alignment: .leading)
+        .frame(
+            maxWidth: .infinity,
+            minHeight: typography.layout.inferencePulseStripHeight,
+            maxHeight: typography.layout.inferencePulseStripHeight,
+            alignment: .leading
+        )
         .background(stripBackground)
         .overlay(stripBorder)
         .onHover { isHovering = $0 }
@@ -123,13 +129,12 @@ struct InferencePulseStrip: View {
                 .fill(tint)
                 .frame(width: 6, height: 6)
             Text(statusBadgeText)
-                .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                .monospacedDigit()
+                .appFont(.captionMetric)
                 .foregroundStyle(tint)
                 .lineLimit(1)
         }
-        .padding(.horizontal, 8)
-        .frame(height: 21)
+        .padding(.horizontal, 8.5)
+        .frame(minHeight: 22)
         .background(
             Capsule(style: .continuous)
                 .fill(tint.opacity(colorScheme == .dark ? 0.19 : 0.13))
@@ -197,22 +202,21 @@ struct InferencePulseStrip: View {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 3) {
                     Text("\(pulseShortModelName(summary.model)) · \(formattedModelInferenceEffort(summary.effort))")
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .appFont(.calloutMetric)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 7.5, weight: .bold))
+                        .font(typography.iconFont(.caption, scale: 0.9))
                         .foregroundStyle(.secondary)
                 }
                 Text(comboSubtitle)
-                    .font(.system(size: 8, weight: .medium, design: .rounded))
-                    .monospacedDigit()
+                    .appFont(.captionMetric)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 7.5)
+            .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .frame(minHeight: 30)
+            .frame(minHeight: 32)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(FixedVisualPalette.controlFill(colorScheme))
@@ -302,19 +306,17 @@ struct InferencePulseStrip: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(label)
-                .font(.system(size: 8, weight: .medium))
+                .appFont(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(value)
-                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                    .monospacedDigit()
+                    .appFont(.calloutMetric)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 if let delta {
                     Text(delta.text)
-                        .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                        .monospacedDigit()
+                        .appFont(.captionMetric)
                         .foregroundStyle(delta.color)
                         .lineLimit(1)
                 }
@@ -327,11 +329,10 @@ struct InferencePulseStrip: View {
             "≥32K 掉缓存 \(String(format: "%.1f×", multiplier))",
             "≥32K miss \(String(format: "%.1f×", multiplier))"
         ))
-        .font(.system(size: 8.5, weight: .bold, design: .rounded))
-        .monospacedDigit()
+        .appFont(.captionMetric)
         .foregroundStyle(FixedVisualPalette.statusDanger)
-        .padding(.horizontal, 6.5)
-        .frame(height: 19)
+        .padding(.horizontal, 7)
+        .frame(minHeight: 20)
         .background(
             Capsule(style: .continuous)
                 .fill(FixedVisualPalette.statusDanger.opacity(colorScheme == .dark ? 0.18 : 0.12))
@@ -422,6 +423,7 @@ private struct InferenceThinkingEQStage: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
 
     var body: some View {
         HStack(spacing: 7) {
@@ -429,11 +431,11 @@ private struct InferenceThinkingEQStage: View {
                 Text(summary.eqUsesDailySeries
                      ? language.text("近期律动", "Recent EQ")
                      : language.text("思考律动", "Think EQ"))
-                    .font(.system(size: 8.5, weight: .bold))
+                    .appFont(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Text(language.text("28D 基线", "28D base"))
-                    .font(.system(size: 7.5, weight: .medium, design: .rounded))
+                    .appFont(.captionMetric)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
             }
@@ -450,7 +452,7 @@ private struct InferenceThinkingEQStage: View {
             }
         }
         .padding(.horizontal, 8)
-        .frame(height: 32)
+        .frame(minHeight: 34)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(FixedVisualPalette.cardFill(colorScheme).opacity(0.85))

@@ -5,6 +5,7 @@ struct TaskBoardViewModeControl: View {
     let language: WidgetLanguage
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
 
     var body: some View {
         HStack(spacing: 0) {
@@ -15,14 +16,14 @@ struct TaskBoardViewModeControl: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: iconName(for: mode))
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(typography.iconFont(.footnote))
                         Text(label(for: mode))
-                            .font(.system(size: 9.5, weight: isSelected ? .semibold : .medium))
+                            .font(typography.font(isSelected ? .footnoteMetric : .footnote, design: .default))
                             .lineLimit(1)
                     }
                     .foregroundStyle(isSelected ? Color.white : Color.secondary)
-                    .padding(.horizontal, 8)
-                    .frame(height: 22)
+                    .padding(.horizontal, 9)
+                    .frame(minHeight: 24)
                     .background(
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
                             .fill(isSelected ? visualTokens.accent.primary.color : Color.clear)
@@ -79,17 +80,18 @@ struct TaskProjectBoardView: View {
     let onOpenSession: (String) -> Bool
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.typography) private var typography
 
     var body: some View {
         if layout.isEmpty {
             VStack(spacing: 6) {
                 Image(systemName: dataAvailable ? "folder" : "clock.arrow.circlepath")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(typography.iconFont(.metricEmphasis))
                     .foregroundStyle(.secondary)
                 Text(dataAvailable
                      ? language.text("暂无今日项目任务", "No project tasks today")
                      : pendingLabel)
-                    .font(.system(size: 11, weight: .medium))
+                    .appFont(.callout)
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, minHeight: 274, alignment: .center)
@@ -125,6 +127,7 @@ private struct TaskProjectGroupCard: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.visualTokens) private var visualTokens
+    @Environment(\.typography) private var typography
     @State private var isExpanded = false
 
     private static let collapsedItemLimit = 6
@@ -186,11 +189,11 @@ private struct TaskProjectGroupCard: View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 5) {
                 Image(systemName: headerIconName)
-                    .font(.system(size: 10, weight: .bold))
+                    .font(typography.iconFont(.callout))
                     .foregroundStyle(headerIconColor)
 
                 Text(displayTitle)
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .appFont(.sectionTitle)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -207,7 +210,7 @@ private struct TaskProjectGroupCard: View {
 
                 statusSummaryPills
             }
-            .frame(height: 22, alignment: .center)
+            .frame(minHeight: 24, alignment: .center)
 
             VStack(spacing: 6) {
                 ForEach(displayedItems) { item in
@@ -232,11 +235,11 @@ private struct TaskProjectGroupCard: View {
                                     : language.text("收起", "Show less")
                             )
                             Image(systemName: hiddenItemCount > 0 ? "chevron.down" : "chevron.up")
-                                .font(.system(size: 8, weight: .bold))
+                                .font(typography.iconFont(.caption, scale: 0.9))
                         }
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .appFont(.footnote)
                         .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 20)
+                        .frame(maxWidth: .infinity, minHeight: 22)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -290,12 +293,11 @@ private struct TaskProjectGroupCard: View {
                 .fill(color)
                 .frame(width: 5, height: 5)
             Text("\(count)")
-                .font(.system(size: 9, weight: .bold, design: .rounded))
-                .monospacedDigit()
+                .appFont(.captionMetric)
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 5)
-        .frame(height: 16)
+        .padding(.horizontal, 5.5)
+        .frame(minHeight: 18)
         .background(
             Capsule(style: .continuous)
                 .fill(color.opacity(colorScheme == .dark ? 0.17 : 0.12))

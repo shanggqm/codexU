@@ -55,6 +55,8 @@ final class WarehouseScheduler {
     private var lastMilestonePublishUptime: TimeInterval = 0
     private var hotPhasePendingForToday = true
     private var lastHotScanAt: Date?
+    private var pendingReconcileDay: String?
+    private var publishedRuntimesWithData = Set<RuntimeScope>()
     private var pricingGeneration: UInt64 = 0
     private var cachedViewKey: ViewCacheKey?
     private var cachedRuntimePubs: [RuntimeScope: WarehouseViewPublication] = [:]
@@ -205,9 +207,17 @@ final class WarehouseScheduler {
                 self.isVisible = visible
                 self.rescheduleTimer(epoch: activeEpoch)
                 if visible {
-                    self.runDetectAndSchedule(mode: .diffIfStatChanged, epoch: activeEpoch)
+                    if !self.hotQueue.isEmpty || !self.backfillQueue.isEmpty {
+                        self.schedulePump(epoch: activeEpoch)
+                    } else {
+                        self.runDetectAndSchedule(mode: .diffIfStatChanged, epoch: activeEpoch)
+                    }
                 } else {
-                    self.scheduleIdleHelperReclaimIfIdle(epoch: activeEpoch)
+                    if !self.hotQueue.isEmpty || !self.backfillQueue.isEmpty {
+                        self.schedulePump(epoch: activeEpoch)
+                    } else {
+                        self.scheduleIdleHelperReclaimIfIdle(epoch: activeEpoch)
+                    }
                 }
             case .appOpen, .manualRefresh:
                 self.runDetectAndSchedule(mode: .hotTodayOnly, epoch: activeEpoch, notifyIfIdle: true)
@@ -227,7 +237,7 @@ final class WarehouseScheduler {
             case .periodicTick:
                 let todayKey = live.statistics.dayKey(for: live.now)
                 let lastReconcile = try? self.store?.meta("last_reconcile_day")
-                let mode: WarehouseDetectionMode = (lastReconcile != todayKey && self.isVisible)
+                let mode: WarehouseDetectionMode = (lastReconcile != todayKey && (self.isVisible || !self.convergedState))
                     ? .dailyReconcile
                     : .diffIfStatChanged
                 self.runDetectAndSchedule(mode: mode, epoch: activeEpoch)
@@ -496,14 +506,25 @@ final class WarehouseScheduler {
             if mode == .dailyReconcile && detection.scanComplete {
                 let todayKey = context.statistics.dayKey(for: context.now)
                 if (try store.meta("last_reconcile_day")) != todayKey {
-                    try store.runDailyCompaction(nowMs: Int64(context.now.timeIntervalSince1970 * 1000))
-                    try store.setMeta("last_reconcile_day", value: todayKey)
-                    invalidateAllViewCaches()
+                    if hotQueue.isEmpty && backfillQueue.isEmpty {
+                        try store.runDailyCompaction(nowMs: Int64(context.now.timeIntervalSince1970 * 1000))
+                        try store.setMeta("last_reconcile_day", value: todayKey)
+                        pendingReconcileDay = nil
+                        invalidateAllViewCaches()
+                    } else {
+                        pendingReconcileDay = todayKey
+                    }
                 }
             }
 
             if !hotQueue.isEmpty || !backfillQueue.isEmpty {
                 convergedState = false
+                // Publish updated pending queue counts right away so large backfills show immediate progress.
+                publishViews(
+                    epoch: epoch,
+                    forceTodayPending: hotPhasePendingForToday,
+                    baselineDate: hotPhasePendingForToday ? lastHotScanAt : nil
+                )
                 schedulePump(epoch: epoch)
             } else {
                 convergedState = ((try? store.meta("last_reconcile_day")) != nil)
@@ -549,7 +570,17 @@ final class WarehouseScheduler {
         idleHelperReclaimWork?.cancel()
         idleHelperReclaimWork = nil
         pumpScheduled = true
-        let delay: TimeInterval = hotQueue.isEmpty ? (isVisible ? 0.01 : 0.25) : 0.0
+        let delay: TimeInterval
+        if !hotQueue.isEmpty {
+            delay = 0.0
+        } else if isVisible {
+            delay = 0.002
+        } else {
+            let lowEnergy = ProcessInfo.processInfo.isLowPowerModeEnabled
+                || ProcessInfo.processInfo.thermalState == .serious
+                || ProcessInfo.processInfo.thermalState == .critical
+            delay = lowEnergy ? 0.12 : 0.035
+        }
         writer.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
             self.pumpScheduled = false
@@ -559,75 +590,138 @@ final class WarehouseScheduler {
 
     private func pumpOneStep(epoch: UInt64) {
         guard self.epoch == epoch, let store, let worker, let context else { return }
-
-        // Pause cold historical backfill when window is hidden (keep P0 hot queue running if any)
-        let nextMeta: DiscoveredSourceMeta
-        let wasHot: Bool
-        if !hotQueue.isEmpty {
-            nextMeta = hotQueue.removeFirst()
-            wasHot = true
-        } else if !backfillQueue.isEmpty && (isVisible || hotPhasePendingForToday) {
-            nextMeta = backfillQueue.removeFirst()
-            wasHot = false
-        } else {
+        guard !hotQueue.isEmpty || !backfillQueue.isEmpty else {
+            scheduleIdleHelperReclaimIfIdle(epoch: epoch)
             return
         }
 
-        let key = "\(nextMeta.runtime):\(nextMeta.logicalID)"
-        let codexDB = WarehouseChangeDetector.resolveCodexStateDB(home: context.homeDirectory)
+        let isHotTick = !hotQueue.isEmpty
+        let lowEnergy = ProcessInfo.processInfo.isLowPowerModeEnabled
+            || ProcessInfo.processInfo.thermalState == .serious
+            || ProcessInfo.processInfo.thermalState == .critical
+        let maxSteps: Int
+        let tickBudget: TimeInterval
+        if isHotTick {
+            maxSteps = 24
+            tickBudget = 0.045
+        } else if isVisible {
+            maxSteps = 16
+            tickBudget = 0.035
+        } else if lowEnergy {
+            maxSteps = 1
+            tickBudget = 0.010
+        } else {
+            maxSteps = 4
+            tickBudget = 0.012
+        }
 
-        do {
-            let stepNow = Date()
-            let res = try worker.processOneBatch(meta: nextMeta, codexStateDB: codexDB, now: stepNow)
-            if res.dataChanged || res.completedSource {
-                if let affectedScope = RuntimeScope.storedIdentifier(nextMeta.runtime) {
-                    dirtyRuntimes.insert(affectedScope)
-                } else {
-                    dirtyRuntimes = Set(RuntimeScope.allCases)
+        let codexDB = WarehouseChangeDetector.resolveCodexStateDB(home: context.homeDirectory)
+        let tickDeadline = ProcessInfo.processInfo.systemUptime + tickBudget
+        var steps = 0
+        var anyDataChanged = false
+        var unlockedNewRuntime = false
+        var finishedHotNow = false
+        var finishedBackfillNow = false
+        var lastStepDate = Date()
+
+        while steps < maxSteps {
+            if steps > 0 && ProcessInfo.processInfo.systemUptime >= tickDeadline {
+                break
+            }
+            let nextMeta: DiscoveredSourceMeta
+            let wasHot: Bool
+            if !hotQueue.isEmpty {
+                nextMeta = hotQueue.removeFirst()
+                wasHot = true
+            } else if !backfillQueue.isEmpty {
+                nextMeta = backfillQueue.removeFirst()
+                wasHot = false
+            } else {
+                break
+            }
+
+            steps += 1
+            let key = "\(nextMeta.runtime):\(nextMeta.logicalID)"
+
+            do {
+                let stepNow = Date()
+                lastStepDate = stepNow
+                let res = try worker.processOneBatch(meta: nextMeta, codexStateDB: codexDB, now: stepNow)
+                if res.dataChanged || res.completedSource {
+                    if let affectedScope = RuntimeScope.storedIdentifier(nextMeta.runtime) {
+                        dirtyRuntimes.insert(affectedScope)
+                        if res.dataChanged && !publishedRuntimesWithData.contains(affectedScope) {
+                            unlockedNewRuntime = true
+                        }
+                    } else {
+                        dirtyRuntimes = Set(RuntimeScope.allCases)
+                    }
+                    dirtyAggregate = true
+                    // A source transitioning to missing/corrupt alters leadership missingSources count even without interval rows.
+                    if !res.dataChanged && res.readBytes == 0 {
+                        dirtyLeadership = true
+                    }
                 }
-                dirtyAggregate = true
-                // A source transitioning to missing/corrupt alters leadership missingSources count even without interval rows.
-                if !res.dataChanged && res.readBytes == 0 {
+                if res.dataChanged {
+                    anyDataChanged = true
+                }
+                if res.inferenceChanged {
+                    dirtyInference = true
+                    dirtyRuntimes.insert(.codex)
+                    dirtyAggregate = true
+                }
+                if res.leadershipChanged {
                     dirtyLeadership = true
                 }
-            }
-            if res.inferenceChanged {
-                dirtyInference = true
-                dirtyRuntimes.insert(.codex)
-                dirtyAggregate = true
-            }
-            if res.leadershipChanged {
-                dirtyLeadership = true
-            }
-            if !res.invalidatedSourcePKs.isEmpty {
-                enqueueInvalidatedSources(res.invalidatedSourcePKs, intoHot: wasHot, codexStateDB: codexDB)
-            }
-            if let promoted = res.promotedParent {
-                let pKey = "\(promoted.runtime):\(promoted.logicalID)"
-                hotQueue.removeAll { $0.runtime == promoted.runtime && $0.logicalID == promoted.logicalID }
-                backfillQueue.removeAll { $0.runtime == promoted.runtime && $0.logicalID == promoted.logicalID }
-                pendingByKey[pKey] = promoted
-                // Put child back behind its promoted parent (always ahead of child to prevent livelock)
-                if wasHot {
-                    hotQueue.insert(nextMeta, at: 0)
-                    hotQueue.insert(promoted, at: 0)
-                } else {
-                    backfillQueue.insert(nextMeta, at: 0)
-                    backfillQueue.insert(promoted, at: 0)
+                if !res.invalidatedSourcePKs.isEmpty {
+                    enqueueInvalidatedSources(res.invalidatedSourcePKs, intoHot: wasHot, codexStateDB: codexDB)
                 }
-            } else if res.awaitingNewline {
-                // Unterminated tail line (actively streaming): exit tight pump to avoid 0ms spin loop; next poll resumes cleanly.
-                pendingByKey.removeValue(forKey: key)
-            } else if !res.completedSource {
-                if wasHot { hotQueue.insert(nextMeta, at: 0) }
-                else { backfillQueue.insert(nextMeta, at: 0) }
-            } else {
-                pendingByKey.removeValue(forKey: key)
-            }
+                if let promoted = res.promotedParent {
+                    let pKey = "\(promoted.runtime):\(promoted.logicalID)"
+                    hotQueue.removeAll { $0.runtime == promoted.runtime && $0.logicalID == promoted.logicalID }
+                    backfillQueue.removeAll { $0.runtime == promoted.runtime && $0.logicalID == promoted.logicalID }
+                    pendingByKey[pKey] = promoted
+                    // Put child back behind its promoted parent (always ahead of child to prevent livelock)
+                    if wasHot {
+                        hotQueue.insert(nextMeta, at: 0)
+                        hotQueue.insert(promoted, at: 0)
+                    } else {
+                        backfillQueue.insert(nextMeta, at: 0)
+                        backfillQueue.insert(promoted, at: 0)
+                    }
+                } else if res.awaitingNewline {
+                    // Unterminated tail line (actively streaming): exit tight pump to avoid 0ms spin loop; next poll resumes cleanly.
+                    pendingByKey.removeValue(forKey: key)
+                } else if !res.completedSource {
+                    if wasHot { hotQueue.insert(nextMeta, at: 0) }
+                    else { backfillQueue.insert(nextMeta, at: 0) }
+                } else {
+                    pendingByKey.removeValue(forKey: key)
+                }
 
-            if wasHot && hotQueue.isEmpty {
+                if wasHot && hotQueue.isEmpty {
+                    finishedHotNow = true
+                    break
+                }
+                if !wasHot && backfillQueue.isEmpty {
+                    finishedBackfillNow = true
+                    break
+                }
+            } catch let err as UsageIndexError {
+                pendingByKey.removeValue(forKey: key)
+                reportError(err, epoch: epoch)
+                return
+            } catch {
+                pendingByKey.removeValue(forKey: key)
+                reportError(.databaseFailure, epoch: epoch)
+                return
+            }
+        }
+
+        do {
+            if finishedHotNow {
                 // P0 hot partition finished! Publish real today immediately (target 1-2s)
-                let live = liveContext(from: context, now: stepNow)
+                let live = liveContext(from: context, now: lastStepDate)
                 self.context = live
                 markHotTodayComplete(context: live, epoch: epoch)
                 // Follow up with non-hot diff/reconcile once P0 is published
@@ -635,7 +729,13 @@ final class WarehouseScheduler {
                 let lastReconcile = try store.meta("last_reconcile_day")
                 let followMode: WarehouseDetectionMode = (lastReconcile != todayKey) ? .dailyReconcile : .diffIfStatChanged
                 runDetectAndSchedule(mode: followMode, epoch: epoch)
-            } else if !wasHot && backfillQueue.isEmpty {
+            } else if finishedBackfillNow {
+                if let reconcileDay = pendingReconcileDay {
+                    try store.runDailyCompaction(nowMs: Int64(lastStepDate.timeIntervalSince1970 * 1000))
+                    try store.setMeta("last_reconcile_day", value: reconcileDay)
+                    pendingReconcileDay = nil
+                    invalidateAllViewCaches()
+                }
                 convergedState = ((try? store.meta("last_reconcile_day")) != nil)
                     && (((try? store.scalar("SELECT COUNT(*) FROM source_cursor WHERE status = 'pending'")) ?? 1) == 0)
                 publishViews(
@@ -643,10 +743,10 @@ final class WarehouseScheduler {
                     forceTodayPending: hotPhasePendingForToday,
                     baselineDate: hotPhasePendingForToday ? lastHotScanAt : nil
                 )
-            } else if res.dataChanged {
-                // Periodic milestone publish during cold bootstrap (every ~2s) so user sees progressive 7d -> 30d -> all
+            } else if unlockedNewRuntime || anyDataChanged {
+                // Publish immediately when a runtime surfaces its very first data, or every ~2s during backfill.
                 let nowUptime = ProcessInfo.processInfo.systemUptime
-                if nowUptime - lastMilestonePublishUptime >= 2.0 {
+                if unlockedNewRuntime || nowUptime - lastMilestonePublishUptime >= 2.0 {
                     lastMilestonePublishUptime = nowUptime
                     publishViews(
                         epoch: epoch,
@@ -656,16 +756,14 @@ final class WarehouseScheduler {
                 }
             }
 
-            if !hotQueue.isEmpty || (!backfillQueue.isEmpty && isVisible) {
+            if !hotQueue.isEmpty || !backfillQueue.isEmpty {
                 schedulePump(epoch: epoch)
             } else {
                 scheduleIdleHelperReclaimIfIdle(epoch: epoch)
             }
         } catch let err as UsageIndexError {
-            pendingByKey.removeValue(forKey: key)
             reportError(err, epoch: epoch)
         } catch {
-            pendingByKey.removeValue(forKey: key)
             reportError(.databaseFailure, epoch: epoch)
         }
     }
@@ -719,11 +817,16 @@ final class WarehouseScheduler {
             }
 
             let converged = hotQueue.isEmpty && backfillQueue.isEmpty && convergedState
+            var pendingByRuntime: [String: Int] = [:]
+            for item in hotQueue { pendingByRuntime[item.runtime, default: 0] += 1 }
+            for item in backfillQueue { pendingByRuntime[item.runtime, default: 0] += 1 }
+            let totalPendingBackfill = hotQueue.count + backfillQueue.count
             var perRuntimePubs: [WarehouseViewPublication] = []
             perRuntimePubs.reserveCapacity(RuntimeScope.allCases.count)
             var perRuntimeLocals: [RuntimeScope: LocalUsage] = [:]
 
             for scope in RuntimeScope.allCases {
+                let scopePending = pendingByRuntime[scope.runtimeId] ?? 0
                 let needsRebuild = dirtyRuntimes.contains(scope)
                     || cachedRuntimePubs[scope] == nil
                     || (scope == .codex && dirtyInference)
@@ -755,7 +858,8 @@ final class WarehouseScheduler {
                         leadershipMissingSources: leadResult.missingSources,
                         observedAt: built.local?.lastUpdatedAt ?? liveContext.now,
                         isTodayPending: forceTodayPending,
-                        isFullyConverged: converged
+                        isFullyConverged: converged,
+                        pendingBackfillSources: scopePending
                     )
                     cachedRuntimePubs[scope] = pub
                     dirtyRuntimes.remove(scope)
@@ -769,12 +873,14 @@ final class WarehouseScheduler {
                         leadershipMissingSources: leadResult.missingSources,
                         observedAt: cached.observedAt,
                         isTodayPending: forceTodayPending,
-                        isFullyConverged: converged
+                        isFullyConverged: converged,
+                        pendingBackfillSources: scopePending
                     )
                     cachedRuntimePubs[scope] = pub
                 }
                 if let local = pub.local {
                     perRuntimeLocals[scope] = local
+                    publishedRuntimesWithData.insert(scope)
                 }
                 perRuntimePubs.append(pub)
             }
@@ -808,7 +914,8 @@ final class WarehouseScheduler {
                     observedAt: perRuntimePubs.map(\.observedAt).max() ?? liveContext.now,
                     isTodayPending: forceTodayPending,
                     isFullyConverged: converged,
-                    isAggregateOnly: false
+                    isAggregateOnly: false,
+                    pendingBackfillSources: totalPendingBackfill
                 )
                 onBatchUpdate(batch)
             } else if let onUpdate {
@@ -928,6 +1035,8 @@ final class WarehouseScheduler {
         pendingByKey.removeAll()
         locatorByKey.removeAll()
         lastHotScanAt = nil
+        pendingReconcileDay = nil
+        publishedRuntimesWithData.removeAll()
         convergedState = false
         invalidateAllViewCaches()
         worker?.stopHelpers()
