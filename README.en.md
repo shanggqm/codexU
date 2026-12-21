@@ -91,7 +91,7 @@ A [Windows adaptation](docs/WINDOWS.en.md), built with Tauri + Rust, provides a 
 - **Transparent menu bar modes:** Minimal, Classic, and Rich densities with direction-encoded Used/Remaining progress (clockwise/left-to-right for used, counterclockwise/right-to-left for remaining), monochrome runtime templates matching effective menu bar appearance, and power-aware ring particles that pause when unfocused, occluded, on Low Power, under thermal pressure, or with Reduce Motion enabled.
 - **Usage Trends, Projects, Tools & Skills:** 180-day daily heatmap, 30/60/90/180-day Top 8 + Other model area chart with dashed total curve and Token/Cost toggle, 7-day and all-time project rankings, and top 20 tool and Skill lists.
 - **Dual-mode Task Boards (`Status` / `Projects`):** switches cleanly between source-faithful 4-column **Status** boards (Codex: Recent / To continue / Scheduled / Archived today; Claude Code: Active / Pending / Planned / Completed; Antigravity: Running / To continue / Scheduled / Archived today) and a 3-column **Projects** grouped view (pinning Scheduled automations at the top of the rightmost column), with clickable affordances only on cards backed by valid Session deep links.
-- **Native window, shortcuts & release-notes update prompt:** resizable from 820pt with native macOS full-screen support (`⌃⌘F`), optional background menu-bar-only mode after closing the window, customizable `Command + U` global toggle with exclusive-hotkey conflict detection, and a Liquid Glass update prompt that parses GitHub Release notes with one-click architecture-matched DMG download, 24-hour snooze, or skip-version controls (never silent installs).
+- **Native window, typography controls, shortcuts & release-notes update prompt:** aligns with macOS HIG semantic typography (13pt / Regular default with 4-level Font Size and 4-level Font Weight sliders in Settings and automatic Bold Text accessibility adaptation), resizable from 820pt with native macOS full-screen support (`⌃⌘F`), optional background menu-bar-only mode after closing the window, customizable `Command + U` global toggle with exclusive-hotkey conflict detection, and a Liquid Glass update prompt that parses GitHub Release notes with one-click architecture-matched DMG download, 24-hour snooze, or skip-version controls (never silent installs).
 
 ## Keyboard Shortcuts & Actions
 
@@ -99,7 +99,7 @@ A [Windows adaptation](docs/WINDOWS.en.md), built with Tauri + Rust, provides a 
 - Titlebar unified runtime ghost buttons: **left-click** switches between `All / Codex / Claude Code / Antigravity`; **hover** shows full membership tier and source provenance; **right-click** lets you switch between `Auto-detect` and manual tier selection right from the titlebar.
 - Titlebar `Reader` & `🎨` Palette buttons: `Reader` opens the dual-client mini folio popover to launch/activate Codex or Antigravity, hot-switch shared reading themes, or open the full "AI Reader Styles" gallery; `🎨` opens the 12-palette Liquid Glass gallery directly.
 - Menu bar gauge icon: opens the runtime popover with the top **All Runtimes** strip and per-runtime quota/token cards; clicking any card opens the main window directly to that view.
-- Main-window Refresh / Settings buttons: trigger an immediate refresh or configure language, appearance, palette gallery, desktop & shared Reader styles (per-client Codex / Antigravity default launch modes), visible runtimes, per-runtime membership tiers, statistics time zone, menu bar preview, local warehouse maintenance, and update checks.
+- Main-window Refresh / Settings buttons: trigger an immediate refresh or configure language, appearance, font size and weight (4-level sliders), palette gallery, desktop & shared Reader styles (per-client Codex / Antigravity default launch modes), visible runtimes, per-runtime membership tiers, statistics time zone, menu bar preview, local warehouse maintenance, and update checks.
 - System window controls: close, minimize, or enter native full screen (`⌃⌘F`); reopen after closing from the menu bar item or shortcut, and quit from the menu bar popover or app menu.
 
 ## First Install: Privacy & Security
@@ -202,10 +202,10 @@ make release-all
 Release artifacts are written to `dist/`, for example:
 
 ```text
-dist/codexU-1.6.1-mac-arm64.dmg
-dist/codexU-1.6.1-mac-arm64.dmg.sha256
-dist/codexU-1.6.1-mac-x86_64.dmg
-dist/codexU-1.6.1-mac-x86_64.dmg.sha256
+dist/codexU-1.6.2-mac-arm64.dmg
+dist/codexU-1.6.2-mac-arm64.dmg.sha256
+dist/codexU-1.6.2-mac-x86_64.dmg
+dist/codexU-1.6.2-mac-x86_64.dmg.sha256
 ```
 
 For Developer ID signing and notarization, see [DISTRIBUTION.md](DISTRIBUTION.md).

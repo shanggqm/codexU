@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.2 - 2026-12-21
+
+- macOS 全面重构语义化字体排版体系并新增四级字号与四级字重双滑杆设置：对齐 macOS HIG 正文 13pt / 轻盈 Regular（PingFang SC 400）基线并设定 10pt 清晰度下限，通过全视图语义角色令牌收敛过粗过小的字形；设置页「外观」新增原生 4 档字号（紧凑 / 标准 / 舒适 / 较大）与 4 档字重（纤细 / 标准 / 清晰 / 醒目）滑杆、实时预览条与一键恢复默认，并自动适配系统“粗体文本”辅助功能及大字号窗口宽度/概览区高度。
+- macOS 新增外部工具统一授权安装与升级引导（Liquid Glass 弹窗）：当本机缺少 `agy` CLI 或未安装/需升级 `@easyuseai/codex-md-reader` 时，通过需明确用户授权的原生弹窗展示命令并经 `Terminal.app` 自删除 `.command` 脚本完成安装或升级（绝不静默执行），切回 codexU 后自动复检刷新。
+- macOS 增强外接磁盘会话目录 TCC 权限声明与诊断，并优化本地数仓历史补齐进度与收敛节奏：在 `Info.plist` 补充外接磁盘访问说明（`NSRemovableVolumesUsageDescription`），明确区分权限拒绝、悬空软链与目录缺失状态，在首页状态条实时展示剩余补齐源数并加速大历史后台补齐收敛。
+- 本次仅发布 macOS Apple Silicon / Intel 双架构 DMG（Windows 端保持 v1.6.1，无变动）。
+
 ## 1.6.1 - 2026-12-21
 
 - macOS 修复 AI Reader 读取当前主题时因 512 字节上限拒绝真实 20–51 KB `reader.css` 而恒定回退 `pine-dew` 的问题：改为有界前缀读取 `reader.css` 首行（及有界尾读 `antigravity.log`），修复旧版 `@easyuseai/codex-md-reader`（`v0.1.0 / v0.2.0 / v0.2.1`）启动时报 `找不到主题「pine-dew」` 以及 `v0.3.x` 下主题高亮/热切换状态错位的问题。
