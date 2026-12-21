@@ -3099,11 +3099,11 @@ final class CodexUsageReader {
         }
 
         let url = URL(fileURLWithPath: source.rolloutPath)
-        guard let attributes = try? fileManager.attributesOfItem(atPath: url.path),
-              let fileSize = (attributes[.size] as? NSNumber)?.int64Value
-        else { return nil }
-
-        let modificationDate = attributes[.modificationDate] as? Date
+        guard let st = SymlinkSafeFileSystem.statRegularFile(atPath: url.path) else { return nil }
+        let fileSize = Int64(st.st_size)
+        let modificationDate: Date? = Date(
+            timeIntervalSince1970: Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1_000_000_000.0
+        )
         if let cached = memorySessionUsageCacheEntry(for: source.rolloutPath),
            sameSessionFileIdentity(cached, fileSize: fileSize, modificationDate: modificationDate),
            !collectInference || cached.inferenceSchemaVersion == inferenceSampleSchemaVersion {
@@ -3736,12 +3736,17 @@ final class CodexUsageReader {
 
     private func readAutomationTasks(now: Date, homeDirectory: URL) -> [TaskItem] {
         let root = homeDirectory.appendingPathComponent(".codex/automations")
-        guard let enumerator = fileManager.enumerator(at: root, includingPropertiesForKeys: nil) else {
+        var automationFiles: [URL] = []
+        _ = try? SymlinkSafeFileSystem.walkRegularFiles(under: root, exactFileName: "automation.toml") { entry in
+            automationFiles.append(entry.logicalURL)
+            return true
+        }
+        guard !automationFiles.isEmpty else {
             return []
         }
 
         var items: [TaskItem] = []
-        for case let url as URL in enumerator where url.lastPathComponent == "automation.toml" {
+        for url in automationFiles {
             guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
             let fields = parseSimpleTOML(text)
             guard (fields["status"] ?? "").uppercased() == "ACTIVE" else { continue }
@@ -4011,12 +4016,12 @@ final class CodexUsageReader {
             components.append(source.cwd)
             let updatedMs = Int64((source.updatedAt?.timeIntervalSince1970 ?? -1) * 1_000)
             components.append(String(updatedMs))
-            guard let attributes = try? fileManager.attributesOfItem(atPath: source.rolloutPath) else {
+            guard let st = SymlinkSafeFileSystem.statRegularFile(atPath: source.rolloutPath) else {
                 components.append("missing")
                 continue
             }
-            components.append(String((attributes[.size] as? NSNumber)?.int64Value ?? -1))
-            let modifiedMs = Int64(((attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? -1) * 1000)
+            components.append(String(Int64(st.st_size)))
+            let modifiedMs = Int64(st.st_mtimespec.tv_sec) * 1000 + Int64(st.st_mtimespec.tv_nsec) / 1_000_000
             components.append(String(modifiedMs))
         }
         return components.joined(separator: "|")

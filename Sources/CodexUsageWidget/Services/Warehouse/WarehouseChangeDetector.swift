@@ -83,7 +83,12 @@ final class WarehouseChangeDetector {
             home.appendingPathComponent(".codex/state_5.sqlite"),
             home.appendingPathComponent(".codex/sqlite/state_5.sqlite")
         ]
-        return candidates.first { FileManager.default.fileExists(atPath: $0.path) }
+        for candidate in candidates {
+            if SymlinkSafeFileSystem.statRegularFile(atPath: candidate.path) != nil {
+                return candidate.resolvingSymlinksInPath()
+            }
+        }
+        return nil
     }
 
     func detect(
@@ -129,12 +134,13 @@ final class WarehouseChangeDetector {
         }
 
         let claudeRoot = context.homeDirectory.appendingPathComponent(".claude/projects")
+        let claudeRootExists = SymlinkSafeFileSystem.statDirectory(atPath: claudeRoot.path) != nil
         let claudeStamp = computeClaudeDirStamp(root: claudeRoot)
         var claudeRows: [DiscoveredSourceMeta] = []
         var ranFullClaudeScan = false
         var claudeScanComplete = true
-        if mode != .diffIfStatChanged || claudeStamp != previous.claudeDirStamp || (knownCursors.isEmpty && FileManager.default.fileExists(atPath: claudeRoot.path)) {
-            if FileManager.default.fileExists(atPath: claudeRoot.path) {
+        if mode != .diffIfStatChanged || claudeStamp != previous.claudeDirStamp || (knownCursors.isEmpty && claudeRootExists) {
+            if claudeRootExists {
                 let claudeRes = try discoverClaudeSources(root: claudeRoot)
                 claudeRows = claudeRes.rows
                 claudeScanComplete = claudeRes.complete
@@ -184,8 +190,7 @@ final class WarehouseChangeDetector {
             if existing.status == "missing_preserved" {
                 // Only re-queue a missing source if its file has actually reappeared on disk.
                 let resolved = UsageSourceAccess.resolvedURL(URL(fileURLWithPath: meta.rawLocator))
-                var st = stat()
-                if lstat(resolved.path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG {
+                if SymlinkSafeFileSystem.statRegularFile(atPath: resolved.path) != nil {
                     candidates.append(meta)
                 }
                 continue
@@ -446,27 +451,26 @@ final class WarehouseChangeDetector {
             let summaries = readAntigravitySummaryMetadata(
                 dbURL: root.appendingPathComponent("conversation_summaries.db")
             )
-            let brainURL = root.appendingPathComponent("brain", isDirectory: true)
-            guard let convDirs = try? fm.contentsOfDirectory(
+            guard let brainURL = SymlinkSafeFileSystem.resolvedDirectoryURL(
+                at: root.appendingPathComponent("brain", isDirectory: true)
+            ),
+                  let convDirs = try? fm.contentsOfDirectory(
                 at: brainURL,
-                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                includingPropertiesForKeys: nil,
                 options: [.skipsHiddenFiles]
             ) else { continue }
 
             for convDir in convDirs {
-                let vals = try? convDir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-                guard vals?.isSymbolicLink != true, vals?.isDirectory == true else { continue }
+                guard let resolvedConvDir = SymlinkSafeFileSystem.resolvedDirectoryURL(at: convDir) else { continue }
                 let convID = convDir.lastPathComponent
                 guard !convID.isEmpty else { continue }
 
-                let transcriptURL = convDir
+                let transcriptURL = resolvedConvDir
                     .appendingPathComponent(".system_generated", isDirectory: true)
                     .appendingPathComponent("logs", isDirectory: true)
                     .appendingPathComponent("transcript.jsonl")
 
-                var st = stat()
-                guard lstat(transcriptURL.path, &st) == 0,
-                      (st.st_mode & S_IFMT) == S_IFREG,
+                guard let st = SymlinkSafeFileSystem.statRegularFile(atPath: transcriptURL.path),
                       st.st_size > 0 else { continue }
 
                 let mtimeMs = Int64(st.st_mtimespec.tv_sec) * 1000 + Int64(st.st_mtimespec.tv_nsec) / 1_000_000
@@ -515,11 +519,10 @@ final class WarehouseChangeDetector {
     }
 
     private func readAntigravitySummaryMetadata(dbURL: URL) -> [String: AntigravitySummaryMeta] {
-        var st = stat()
-        guard lstat(dbURL.path, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFREG else { return [:] }
+        let resolvedDB = dbURL.resolvingSymlinksInPath()
+        guard SymlinkSafeFileSystem.statRegularFile(atPath: resolvedDB.path) != nil else { return [:] }
         var db: OpaquePointer?
-        guard sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
+        guard sqlite3_open_v2(resolvedDB.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
               let db else {
             if let db { sqlite3_close(db) }
             return [:]
@@ -564,21 +567,22 @@ final class WarehouseChangeDetector {
         var count = 0
         for root in roots {
             parts.append("db:\(root.path):\(fileAndWALStamp(root.appendingPathComponent("conversation_summaries.db")))")
-            let brainURL = root.appendingPathComponent("brain", isDirectory: true)
-            guard let convDirs = try? fm.contentsOfDirectory(
+            guard let brainURL = SymlinkSafeFileSystem.resolvedDirectoryURL(
+                at: root.appendingPathComponent("brain", isDirectory: true)
+            ),
+                  let convDirs = try? fm.contentsOfDirectory(
                 at: brainURL,
-                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                includingPropertiesForKeys: nil,
                 options: [.skipsHiddenFiles]
             ) else { continue }
             for convDir in convDirs {
                 count += 1
                 if count > 4096 { break }
-                let transcriptPath = convDir
+                guard let resolvedConvDir = SymlinkSafeFileSystem.resolvedDirectoryURL(at: convDir) else { continue }
+                let transcriptPath = resolvedConvDir
                     .appendingPathComponent(".system_generated/logs/transcript.jsonl")
                     .path
-                var st = stat()
-                guard lstat(transcriptPath, &st) == 0,
-                      (st.st_mode & S_IFMT) == S_IFREG else { continue }
+                guard let st = SymlinkSafeFileSystem.statRegularFile(atPath: transcriptPath) else { continue }
                 parts.append("tr:\(transcriptPath):\(st.st_ino):\(st.st_size):\(st.st_mtimespec.tv_sec):\(st.st_mtimespec.tv_nsec)")
             }
         }
@@ -589,33 +593,28 @@ final class WarehouseChangeDetector {
     }
 
     private func fileAndWALStamp(_ dbURL: URL) -> String {
+        let resolved = dbURL.resolvingSymlinksInPath()
         func statPart(_ path: String) -> String {
             var st = stat()
-            guard lstat(path, &st) == 0 else { return "none" }
+            guard Darwin.fstatat(AT_FDCWD, path, &st, 0) == 0 else { return "none" }
             return "\(st.st_ino):\(st.st_size):\(st.st_mtimespec.tv_sec):\(st.st_mtimespec.tv_nsec)"
         }
-        return statPart(dbURL.path) + "|" + statPart(dbURL.path + "-wal")
+        return statPart(resolved.path) + "|" + statPart(resolved.path + "-wal")
     }
 
     private func computeClaudeDirStamp(root: URL) -> String {
-        guard FileManager.default.fileExists(atPath: root.path) else { return "missing" }
+        guard SymlinkSafeFileSystem.statDirectory(atPath: root.path) != nil else { return "missing" }
         var hasher = SHA256()
-        guard let enumerator = FileManager.default.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        ) else { return "err" }
         var entries: [String] = []
-        var count = 0
-        for case let url as URL in enumerator {
-            count += 1
-            if count > 4096 { break }
-            guard let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]) else { continue }
-            if vals.isSymbolicLink == true { enumerator.skipDescendants(); continue }
-            guard vals.isRegularFile == true, url.pathExtension == "jsonl" else { continue }
-            let sz = vals.fileSize ?? 0
-            let mt = Int64((vals.contentModificationDate ?? .distantPast).timeIntervalSince1970 * 1000)
-            entries.append("\(url.path):\(sz):\(mt)")
+        _ = try? SymlinkSafeFileSystem.walkRegularFiles(
+            under: root,
+            pathExtension: "jsonl",
+            maxEntries: 4096
+        ) { entry in
+            let st = entry.fileStat
+            let mt = Int64(st.st_mtimespec.tv_sec) * 1000 + Int64(st.st_mtimespec.tv_nsec) / 1_000_000
+            entries.append("\(entry.logicalURL.path):\(st.st_size):\(mt)")
+            return true
         }
         entries.sort()
         for e in entries { hasher.update(data: Data(e.utf8)); hasher.update(data: Data([10])) }
@@ -628,8 +627,7 @@ final class WarehouseChangeDetector {
             return true
         }
         let resolved = UsageSourceAccess.resolvedURL(URL(fileURLWithPath: rawLocator))
-        var st = stat()
-        guard lstat(resolved.path, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { return true }
+        guard let st = SymlinkSafeFileSystem.statRegularFile(atPath: resolved.path) else { return true }
         let isZst = resolved.pathExtension == "zst"
         let prefix = isZst ? "zstd:" : ""
         let currentIdentity = "\(prefix)\(st.st_dev):\(st.st_ino):\(st.st_birthtimespec.tv_sec):\(st.st_birthtimespec.tv_nsec)"

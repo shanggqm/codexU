@@ -4,6 +4,131 @@ import Foundation
 @_silgen_name("codexu_decode_zstd")
 private func decodeZstandard(_ input: Int32, _ output: Int32) -> Int32
 
+/// Symlink-aware read-only filesystem helpers for user session sources that may live on external
+/// volumes (e.g. `~/.codex/sessions`, `~/.claude/projects`, `~/.gemini/antigravity` symlinked to
+/// an SSD). Enforces regular-file `stat(2)`/`fstat(2)` checks and `(st_dev, st_ino)` directory
+/// cycle guards so symlink loops and non-regular files (FIFOs/sockets/devices) are rejected.
+enum SymlinkSafeFileSystem {
+    struct FileIdentity: Hashable {
+        let device: dev_t
+        let inode: UInt64
+    }
+
+    struct RegularFileEntry {
+        let logicalURL: URL
+        let fileStat: stat
+    }
+
+    static func statRegularFile(atPath path: String) -> stat? {
+        var info = stat()
+        guard Darwin.fstatat(AT_FDCWD, path, &info, 0) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+            return nil
+        }
+        return info
+    }
+
+    static func statDirectory(atPath path: String) -> stat? {
+        var info = stat()
+        guard Darwin.fstatat(AT_FDCWD, path, &info, 0) == 0, (info.st_mode & S_IFMT) == S_IFDIR else {
+            return nil
+        }
+        return info
+    }
+
+    static func resolvedDirectoryURL(at url: URL) -> URL? {
+        let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+        guard statDirectory(atPath: resolved.path) != nil else { return nil }
+        return resolved
+    }
+
+    @discardableResult
+    static func walkRegularFiles(
+        under root: URL,
+        pathExtension: String? = nil,
+        exactFileName: String? = nil,
+        maxDepth: Int = 16,
+        maxEntries: Int? = nil,
+        deadlineUptime: TimeInterval? = nil,
+        visit: (RegularFileEntry) throws -> Bool
+    ) throws -> Bool {
+        guard let rootStat = statDirectory(atPath: root.path) else {
+            return false
+        }
+        let fm = FileManager.default
+        var visitedDirs = Set<FileIdentity>([FileIdentity(device: rootStat.st_dev, inode: rootStat.st_ino)])
+        var stack: [(logicalDir: URL, physicalDir: URL, depth: Int)] = [
+            (root.standardizedFileURL, root.resolvingSymlinksInPath().standardizedFileURL, 0)
+        ]
+        var complete = true
+        var visitedCount = 0
+
+        while let current = stack.popLast() {
+            if let deadlineUptime, ProcessInfo.processInfo.systemUptime > deadlineUptime {
+                complete = false
+                break
+            }
+            let children: [URL]
+            do {
+                children = try fm.contentsOfDirectory(
+                    at: current.physicalDir,
+                    includingPropertiesForKeys: nil,
+                    options: [.skipsHiddenFiles]
+                )
+            } catch {
+                complete = false
+                continue
+            }
+
+            let sortedChildren = children.sorted { $0.lastPathComponent < $1.lastPathComponent }
+            var subdirs: [(logicalDir: URL, physicalDir: URL, depth: Int)] = []
+            for physicalChild in sortedChildren {
+                if let deadlineUptime, ProcessInfo.processInfo.systemUptime > deadlineUptime {
+                    complete = false
+                    return complete
+                }
+                visitedCount += 1
+                if let maxEntries, visitedCount > maxEntries {
+                    return complete
+                }
+
+                let name = physicalChild.lastPathComponent
+                let logicalChild = current.logicalDir.appendingPathComponent(name)
+                var st = stat()
+                guard Darwin.fstatat(AT_FDCWD, physicalChild.path, &st, 0) == 0 else {
+                    continue
+                }
+                let fileType = st.st_mode & S_IFMT
+                if fileType == S_IFDIR {
+                    guard current.depth < maxDepth else { continue }
+                    let dirID = FileIdentity(device: st.st_dev, inode: st.st_ino)
+                    guard visitedDirs.insert(dirID).inserted else { continue }
+                    subdirs.append((
+                        logicalDir: logicalChild,
+                        physicalDir: physicalChild.resolvingSymlinksInPath().standardizedFileURL,
+                        depth: current.depth + 1
+                    ))
+                } else if fileType == S_IFREG {
+                    if let pathExtension, physicalChild.pathExtension.lowercased() != pathExtension.lowercased() {
+                        continue
+                    }
+                    if let exactFileName, name != exactFileName {
+                        continue
+                    }
+                    let keepGoing = try visit(RegularFileEntry(logicalURL: logicalChild, fileStat: st))
+                    if !keepGoing {
+                        complete = false
+                        return complete
+                    }
+                }
+            }
+            for subdir in subdirs.reversed() {
+                stack.append(subdir)
+            }
+        }
+        return complete
+    }
+}
+
 /// Used only inside a serial isolated parser process. One anonymous decoded file per reader;
 /// no decoded transcript path, body, or decompressor state is persisted in the index.
 enum UsageSourceAccess {
@@ -26,8 +151,7 @@ enum UsageSourceAccess {
     }
 
     static func fileSignature(_ url: URL) -> String? {
-        var info = stat()
-        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        guard let info = SymlinkSafeFileSystem.statRegularFile(atPath: url.path) else { return nil }
         return signature(info)
     }
 
@@ -37,7 +161,7 @@ enum UsageSourceAccess {
 
     static func open(_ url: URL) -> Int32 {
         if let decoded, decoded.url == url { return dup(decoded.descriptor) }
-        return Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        return Darwin.open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
     }
 
     static func identity(_ url: URL) -> (String, Int64, Int64)? {
@@ -56,7 +180,7 @@ enum UsageSourceAccess {
 
     static func prepare(_ original: URL) throws -> URL {
         let url = resolvedURL(original)
-        let input = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        let input = Darwin.open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         guard input >= 0 else {
             throw errno == ENOENT ? UsageIndexError.sourceMissing : UsageIndexError.sourceUnreadable
         }

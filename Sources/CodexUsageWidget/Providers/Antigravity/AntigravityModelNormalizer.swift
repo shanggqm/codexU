@@ -68,10 +68,18 @@ enum AntigravitySourceRoots {
     ]
 
     static func existingRoots(home: URL) -> [URL] {
-        let fm = FileManager.default
-        return relativePaths
-            .map { home.appendingPathComponent($0, isDirectory: true) }
-            .filter { fm.fileExists(atPath: $0.path) }
+        var seen = Set<String>()
+        var roots: [URL] = []
+        for rel in relativePaths {
+            let candidate = home.appendingPathComponent(rel, isDirectory: true)
+            guard let resolved = SymlinkSafeFileSystem.resolvedDirectoryURL(at: candidate) else {
+                continue
+            }
+            if seen.insert(resolved.path).inserted {
+                roots.append(resolved)
+            }
+        }
+        return roots
     }
 
     static func primaryWorkspacePath(from rawJSON: String?) -> String {

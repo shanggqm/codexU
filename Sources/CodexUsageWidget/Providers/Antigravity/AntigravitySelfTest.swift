@@ -598,6 +598,118 @@ enum AntigravitySelfTest {
             expect(settings.visibleRuntimeScopes == [.antigravity], "antigravity should remain visible")
         }
 
+        // 9. External SSD symlinked Antigravity sessions + missing agy CLI
+        do {
+            let fm = FileManager.default
+            let root = fm.temporaryDirectory
+                .appendingPathComponent("codexu-ag-ssd-\(UUID().uuidString)", isDirectory: true)
+            defer {
+                unsetenv("CODEXU_AGY_PATH_OVERRIDE")
+                AntigravityQuotaReader.resetSessionCache()
+                try? fm.removeItem(at: root)
+            }
+
+            let home = root.appendingPathComponent("home", isDirectory: true)
+            let ssd = root.appendingPathComponent("ssd-volume", isDirectory: true)
+            let ssdAG = ssd.appendingPathComponent("antigravity", isDirectory: true)
+            let ssdBrain = ssd.appendingPathComponent("ag-brain", isDirectory: true)
+            let ssdConvExtra = ssd.appendingPathComponent("ag-extra-conv", isDirectory: true)
+            let ssdRawTranscript = ssd.appendingPathComponent("raw-transcript.jsonl")
+            let ssdSummaryDB = ssd.appendingPathComponent("summary-target.db")
+
+            try fm.createDirectory(at: home.appendingPathComponent(".gemini", isDirectory: true), withIntermediateDirectories: true)
+            try fm.createDirectory(at: ssdAG, withIntermediateDirectories: true)
+            try fm.createDirectory(at: ssdBrain.appendingPathComponent("conv-direct/.system_generated/logs", isDirectory: true), withIntermediateDirectories: true)
+            try fm.createDirectory(at: ssdConvExtra.appendingPathComponent(".system_generated/logs", isDirectory: true), withIntermediateDirectories: true)
+
+            // Symlink ~/.gemini/antigravity -> ssd/antigravity
+            try fm.createSymbolicLink(
+                at: home.appendingPathComponent(".gemini/antigravity", isDirectory: true),
+                withDestinationURL: ssdAG
+            )
+            // Symlink brain -> ssd/ag-brain, brain/conv-linked -> ssd/ag-extra-conv, transcript.jsonl -> ssd/raw-transcript.jsonl
+            try fm.createSymbolicLink(at: ssdAG.appendingPathComponent("brain", isDirectory: true), withDestinationURL: ssdBrain)
+            try fm.createSymbolicLink(at: ssdBrain.appendingPathComponent("conv-linked", isDirectory: true), withDestinationURL: ssdConvExtra)
+
+            let now = Date()
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let t1 = iso.string(from: now.addingTimeInterval(-120))
+            let sqlFormatter = DateFormatter()
+            sqlFormatter.locale = Locale(identifier: "en_US_POSIX")
+            sqlFormatter.timeZone = TimeZone(secondsFromGMT: 0)
+            sqlFormatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSSSSS'+00:00'"
+            let sqlNow = sqlFormatter.string(from: now.addingTimeInterval(-60))
+
+            var rawDB: OpaquePointer?
+            guard sqlite3_open_v2(ssdSummaryDB.path, &rawDB, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK,
+                  let db = rawDB else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            let ddl = """
+            CREATE TABLE conversation_summaries (
+                conversation_id TEXT PRIMARY KEY,
+                title TEXT,
+                workspace_uris TEXT,
+                status TEXT,
+                not_fully_idle INTEGER DEFAULT 0,
+                killed INTEGER DEFAULT 0,
+                last_modified_time TEXT,
+                created_time TEXT,
+                parent_conversation_id TEXT,
+                agent_name TEXT
+            );
+            CREATE TABLE conversations_fts (conversation_id TEXT, archived INTEGER DEFAULT 0);
+            INSERT INTO conversation_summaries VALUES
+              ('conv-direct', 'SSD Direct Conv', '["file:///Volumes/SSD/proj-direct"]', 'CASCADE_RUN_STATUS_RUNNING', 0, 0, '\(sqlNow)', '\(sqlNow)', '', 'main'),
+              ('conv-linked', 'SSD Linked Conv', '["file:///Volumes/SSD/proj-linked"]', 'CASCADE_RUN_STATUS_IDLE', 0, 0, '\(sqlNow)', '\(sqlNow)', '', 'main');
+            """
+            let rc = sqlite3_exec(db, ddl, nil, nil, nil)
+            sqlite3_close(db)
+            expect(rc == SQLITE_OK, "SSD summary DB creation must succeed")
+            try fm.createSymbolicLink(at: ssdAG.appendingPathComponent("conversation_summaries.db"), withDestinationURL: ssdSummaryDB)
+
+            let directTranscript = "{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"\(t1)\",\"model\":\"gemini-4-neon-high\",\"input_tokens\":1000,\"cache_read_tokens\":500,\"output_tokens\":250}\n"
+            let linkedTranscript = "{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"\(t1)\",\"model\":\"gemini-4-carbon-medium\",\"input_tokens\":600,\"cache_read_tokens\":200,\"output_tokens\":150}\n"
+            try Data(directTranscript.utf8).write(to: ssdBrain.appendingPathComponent("conv-direct/.system_generated/logs/transcript.jsonl"))
+            try Data(linkedTranscript.utf8).write(to: ssdRawTranscript)
+            try fm.createSymbolicLink(
+                at: ssdConvExtra.appendingPathComponent(".system_generated/logs/transcript.jsonl"),
+                withDestinationURL: ssdRawTranscript
+            )
+
+            // Detect Antigravity even without agy CLI installed
+            let detected = RuntimeAvailabilityDetector.detect(
+                homeDirectory: home,
+                environment: ["PATH": ""],
+                includeSystemInstallLocations: false,
+                codexExecutableResolved: { false },
+                antigravityExecutableResolved: { false }
+            )
+            expect(detected.contains(.antigravity), "RuntimeAvailabilityDetector must detect symlinked SSD Antigravity root without agy CLI")
+
+            let ctx = RuntimeLoadContext(
+                now: now,
+                homeDirectory: home,
+                cacheDirectory: root.appendingPathComponent("cache", isDirectory: true),
+                statistics: StatisticsContext(preference: .default, now: now)
+            )
+            let synced = try WarehouseScheduler.runBoundedSync(context: ctx, deadlineSeconds: 8, mode: .dailyReconcile)
+            expect(
+                synced.antigravity?.lifetimeTokens == 2_700,
+                "Symlinked SSD Antigravity transcripts (root+brain+convDir+file symlinks) should yield 2700 tokens (got \(synced.antigravity?.lifetimeTokens ?? -1))"
+            )
+            let board = AntigravityTaskReader().loadTaskBoard(context: ctx)
+            let activeCount = board?.columns.first(where: { $0.id == .active })?.count ?? -1
+            let pendingCount = board?.columns.first(where: { $0.id == .pending })?.count ?? -1
+            expect(
+                activeCount == 1 && pendingCount == 1,
+                "Symlinked SSD conversation_summaries.db should populate task board (active=\(activeCount), pending=\(pendingCount))"
+            )
+        } catch {
+            failures.append("SSD symlink Antigravity self-test threw: \(error)")
+        }
+
         if failures.isEmpty {
             print("antigravity self-test passed")
             return true

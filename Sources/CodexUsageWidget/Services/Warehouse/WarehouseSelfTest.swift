@@ -32,13 +32,14 @@ enum WarehouseSelfTest {
             try testRealIPCHelperAndAwaitingNewlineNoSpin(root: root, expect: expect)
             try testClaudeNonPingPongReenqueueIsTodayPendingAndMsOnlyState5(root: root, expect: expect)
             try testOtherModelsAggregateNoLeakAndCrossDatelineTimezoneZeroWrite(root: root, expect: expect)
+            try testExternalSSDSymlinkedSessionsAndCycleGuard(root: root, expect: expect)
         } catch {
             failures.append("Unhandled test exception: \(error)")
             fputs("[FAIL] Unhandled exception: \(error)\n", stderr)
         }
 
         if failures.isEmpty {
-            print("Warehouse self-test passed (11 suites).")
+            print("Warehouse self-test passed (12 suites).")
             return true
         }
         fputs("Warehouse self-test failed with \(failures.count) failure(s).\n", stderr)
@@ -1327,5 +1328,121 @@ enum WarehouseSelfTest {
             offset += len
         }
         return out
+    }
+
+    // MARK: - 12. External SSD Symlinked Sessions (Codex + Claude) & Symlink Cycle Guard
+
+    private static func testExternalSSDSymlinkedSessionsAndCycleGuard(
+        root: URL,
+        expect: (@autoclosure () -> Bool, String) -> Void
+    ) throws {
+        let fm = FileManager.default
+        let now = Date()
+        let nowSec = Int64(now.timeIntervalSince1970)
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+
+        let home = root.appendingPathComponent("ssd-home", isDirectory: true)
+        let ssd = root.appendingPathComponent("external-ssd", isDirectory: true)
+        try fm.createDirectory(at: home.appendingPathComponent(".codex", isDirectory: true), withIntermediateDirectories: true)
+        try fm.createDirectory(at: home.appendingPathComponent(".claude", isDirectory: true), withIntermediateDirectories: true)
+
+        // Codex: symlinked sessions dir + symlinked rollout file + symlinked state_5.sqlite on external SSD
+        let ssdCodexDir = ssd.appendingPathComponent("codex-data", isDirectory: true)
+        let ssdCodexSessions = ssdCodexDir.appendingPathComponent("sessions", isDirectory: true)
+        let ssdCodexRawFiles = ssdCodexDir.appendingPathComponent("raw-files", isDirectory: true)
+        try fm.createDirectory(at: ssdCodexSessions, withIntermediateDirectories: true)
+        try fm.createDirectory(at: ssdCodexRawFiles, withIntermediateDirectories: true)
+
+        let realCodexRollout = ssdCodexRawFiles.appendingPathComponent("rollout-ssd-target.jsonl")
+        try makeCodexJSONL(events: [
+            (ts: now, input: 1200, cached: 200, output: 300, reasoning: 50, model: "gpt-5.4")
+        ]).write(to: realCodexRollout, atomically: true, encoding: .utf8)
+        let linkedCodexRolloutInSSD = ssdCodexSessions.appendingPathComponent("rollout-ssd-link.jsonl")
+        try fm.createSymbolicLink(at: linkedCodexRolloutInSSD, withDestinationURL: realCodexRollout)
+        try fm.createSymbolicLink(
+            at: home.appendingPathComponent(".codex/sessions", isDirectory: true),
+            withDestinationURL: ssdCodexSessions
+        )
+
+        let ssdState5 = ssdCodexDir.appendingPathComponent("state_5.sqlite")
+        let homeRolloutPath = home.appendingPathComponent(".codex/sessions/rollout-ssd-link.jsonl").path
+        try createState5SQLite(
+            at: ssdState5,
+            includeMsColumn: true,
+            rows: [
+                (id: "codex-ssd-1", rolloutPath: homeRolloutPath, createdAt: nowSec - 60, updatedAt: nowSec,
+                 updatedAtMs: nowSec * 1000, cwd: "/Volumes/SSD/workspace/codex-proj", source: "cli", model: "gpt-5.4")
+            ]
+        )
+        try fm.createSymbolicLink(
+            at: home.appendingPathComponent(".codex/state_5.sqlite"),
+            withDestinationURL: ssdState5
+        )
+
+        // Claude: symlinked ~/.claude/projects -> SSD + nested symlinked project dir + file symlink + cycle symlink!
+        let ssdClaudeProjects = ssd.appendingPathComponent("claude-projects", isDirectory: true)
+        let ssdClaudeExtraProj = ssd.appendingPathComponent("claude-extra-proj", isDirectory: true)
+        let ssdClaudeRawFile = ssd.appendingPathComponent("claude-raw.jsonl")
+        try fm.createDirectory(at: ssdClaudeProjects.appendingPathComponent("proj-direct", isDirectory: true), withIntermediateDirectories: true)
+        try fm.createDirectory(at: ssdClaudeExtraProj, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(
+            at: home.appendingPathComponent(".claude/projects", isDirectory: true),
+            withDestinationURL: ssdClaudeProjects
+        )
+        try fm.createSymbolicLink(
+            at: ssdClaudeProjects.appendingPathComponent("proj-linked", isDirectory: true),
+            withDestinationURL: ssdClaudeExtraProj
+        )
+        // Deliberate directory symlink cycle to verify (st_dev, st_ino) cycle guard never loops!
+        try fm.createSymbolicLink(
+            at: ssdClaudeExtraProj.appendingPathComponent("cycle-back", isDirectory: true),
+            withDestinationURL: ssdClaudeProjects
+        )
+        // Dangling symlink must be ignored cleanly
+        try fm.createSymbolicLink(
+            at: ssdClaudeExtraProj.appendingPathComponent("dangling.jsonl"),
+            withDestinationURL: ssd.appendingPathComponent("does-not-exist.jsonl")
+        )
+
+        let tsStr = iso.string(from: now)
+        let claudeLine1 = """
+        {"type":"assistant","timestamp":"\(tsStr)","cwd":"/Volumes/SSD/workspace/claude-a","message":{"id":"msg_ssd_1","model":"claude-sonnet-4-6","usage":{"input_tokens":500,"cache_read_input_tokens":100,"cache_creation_input_tokens":0,"output_tokens":200}}}
+        """
+        let claudeLine2 = """
+        {"type":"assistant","timestamp":"\(tsStr)","cwd":"/Volumes/SSD/workspace/claude-b","message":{"id":"msg_ssd_2","model":"claude-sonnet-4-6","usage":{"input_tokens":700,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":300}}}
+        """
+        try (claudeLine1 + "\n").write(
+            to: ssdClaudeProjects.appendingPathComponent("proj-direct/session-a.jsonl"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try (claudeLine2 + "\n").write(to: ssdClaudeRawFile, atomically: true, encoding: .utf8)
+        try fm.createSymbolicLink(
+            at: ssdClaudeExtraProj.appendingPathComponent("session-b-link.jsonl"),
+            withDestinationURL: ssdClaudeRawFile
+        )
+
+        let ctx = makeContext(home: home, cache: root.appendingPathComponent("cache-ssd"), now: now)
+        let synced = try WarehouseScheduler.runBoundedSync(context: ctx, deadlineSeconds: 8, mode: .dailyReconcile)
+        expect(
+            synced.codex?.lifetimeTokens == 1500,
+            "Codex symlinked SSD state_5 + sessions + rollout file should yield 1500 tokens (got \(synced.codex?.lifetimeTokens ?? -1))"
+        )
+        expect(
+            synced.claude?.lifetimeTokens == 1800,
+            "Claude symlinked SSD projects + nested dir + file symlink (with cycle guard) should yield 1800 tokens (got \(synced.claude?.lifetimeTokens ?? -1))"
+        )
+
+        // Quiet re-detect check: symlinked targets must NOT trigger spurious reparse via lstat mismatch
+        let store = try WarehouseStore(directory: WarehouseStore.warehouseDirectory(context: ctx))
+        let detector = WarehouseChangeDetector()
+        let known = try store.allCursorDigests()
+        let firstDet = try detector.detect(context: ctx, previous: WarehouseStatFingerprint(), knownCursors: known, mode: .diffIfStatChanged)
+        let secondDet = try detector.detect(context: ctx, previous: firstDet.newFingerprint, knownCursors: known, mode: .diffIfStatChanged)
+        expect(
+            secondDet.hotSources.isEmpty && secondDet.backfillSources.isEmpty && !secondDet.changed,
+            "Unchanged symlinked SSD sources must stay quiet on subsequent diffIfStatChanged tick"
+        )
     }
 }

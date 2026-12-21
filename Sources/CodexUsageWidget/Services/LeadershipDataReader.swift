@@ -333,18 +333,15 @@ final class LeadershipDataReader {
         let root = context.homeDirectory
             .appendingPathComponent(".claude", isDirectory: true)
             .appendingPathComponent("projects", isDirectory: true)
-        guard let enumerator = fileManager.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else { return [] }
+        let earliestEpoch = earliestDate.timeIntervalSince1970
         var urls: [URL] = []
-        for case let url as URL in enumerator where url.pathExtension == "jsonl" {
-            guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
-                  values.isRegularFile == true,
-                  (values.contentModificationDate ?? .distantPast) >= earliestDate
-            else { continue }
-            urls.append(url)
+        _ = try? SymlinkSafeFileSystem.walkRegularFiles(under: root, pathExtension: "jsonl") { entry in
+            let modified = Double(entry.fileStat.st_mtimespec.tv_sec)
+                + Double(entry.fileStat.st_mtimespec.tv_nsec) / 1_000_000_000.0
+            if modified >= earliestEpoch {
+                urls.append(entry.logicalURL)
+            }
+            return true
         }
         return urls
     }

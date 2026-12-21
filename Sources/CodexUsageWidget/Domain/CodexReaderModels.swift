@@ -233,16 +233,20 @@ enum CodexReaderInstallation: Equatable, Sendable {
         swatchesHTMLURL: URL?,
         version: String?,
         supportsAntigravity: Bool,
+        supportsWebEditor: Bool = false,
         newerGlobalCLIURL: URL?,
         newerGlobalNodeURL: URL?,
-        newerGlobalSupportsAntigravity: Bool
+        newerGlobalVersion: String? = nil,
+        newerGlobalSupportsAntigravity: Bool,
+        newerGlobalSupportsWebEditor: Bool = false
     )
     case globalCLIOnly(
         cliURL: URL,
         nodeURL: URL,
         packageDirectoryURL: URL,
         version: String?,
-        supportsAntigravity: Bool
+        supportsAntigravity: Bool,
+        supportsWebEditor: Bool = false
     )
     case unavailable
 
@@ -253,20 +257,72 @@ enum CodexReaderInstallation: Equatable, Sendable {
 
     var versionString: String? {
         switch self {
-        case let .initialized(_, _, _, version, _, _, _, _),
-             let .globalCLIOnly(_, _, _, version, _):
+        case let .initialized(_, _, _, version, _, _, _, _, _, _, _),
+             let .globalCLIOnly(_, _, _, version, _, _):
             return version
         case .unavailable:
             return nil
         }
     }
 
+    var effectiveStartVersionString: String? {
+        switch self {
+        case let .initialized(_, _, _, version, _, _, newerCLI, newerNode, newerVersion, _, _):
+            if newerCLI != nil, newerNode != nil {
+                return newerVersion ?? version
+            }
+            return version
+        case let .globalCLIOnly(_, _, _, version, _, _):
+            return version
+        case .unavailable:
+            return nil
+        }
+    }
+
+    /// `@easyuseai/codex-md-reader` v0.2.0+ accepts `start [theme]` and auto-runs `prepare()`.
+    /// v0.1.x only accepts `start` with no theme argument and requires prior `install`.
+    var supportsStartWithThemeArgument: Bool {
+        guard isAvailable else { return false }
+        guard let version = effectiveStartVersionString else { return true }
+        return CodexReaderLocator.compareSemver(version, "0.2.0") >= 0
+    }
+
+    /// v0.1.x `globalCLIOnly` requires running `install [--theme ID]` before `use` or `start`.
+    var requiresExplicitInstallBeforeUse: Bool {
+        guard case let .globalCLIOnly(_, _, _, version, _, _) = self,
+              let version else {
+            return false
+        }
+        return CodexReaderLocator.compareSemver(version, "0.2.0") < 0
+    }
+
     var supportsAntigravity: Bool {
         switch self {
-        case let .initialized(_, _, _, _, supports, _, _, newerSupports):
+        case let .initialized(_, _, _, _, supports, _, _, _, _, newerSupports, _):
             return supports || newerSupports
-        case let .globalCLIOnly(_, _, _, _, supports):
+        case let .globalCLIOnly(_, _, _, _, supports, _):
             return supports
+        case .unavailable:
+            return false
+        }
+    }
+
+    var runtimeSupportsWebEditor: Bool {
+        switch self {
+        case let .initialized(_, _, _, _, _, supportsEditor, _, _, _, _, _),
+             let .globalCLIOnly(_, _, _, _, _, supportsEditor):
+            return supportsEditor
+        case .unavailable:
+            return false
+        }
+    }
+
+    var supportsWebEditor: Bool {
+        switch self {
+        case let .initialized(_, _, _, _, _, supportsEditor, _, _, _, _, newerSupportsEditor):
+            return supportsEditor || newerSupportsEditor
+        case let .globalCLIOnly(_, _, _, _, _, supportsEditor):
+            return supportsEditor
         case .unavailable:
             return false
         }
@@ -284,9 +340,9 @@ enum CodexReaderInstallation: Equatable, Sendable {
 
     var assetsBaseDirectoryURL: URL? {
         switch self {
-        case let .initialized(_, runtimeDir, _, _, _, _, _, _):
+        case let .initialized(_, runtimeDir, _, _, _, _, _, _, _, _, _):
             return runtimeDir
-        case let .globalCLIOnly(_, _, packageDir, _, _):
+        case let .globalCLIOnly(_, _, packageDir, _, _, _):
             return packageDir
         case .unavailable:
             return nil
@@ -295,7 +351,7 @@ enum CodexReaderInstallation: Equatable, Sendable {
 
     var swatchesHTMLURL: URL? {
         switch self {
-        case let .initialized(_, _, swatches, _, _, _, _, _):
+        case let .initialized(_, _, swatches, _, _, _, _, _, _, _, _):
             return swatches
         case .globalCLIOnly, .unavailable:
             return nil
@@ -459,6 +515,7 @@ enum CodexReaderError: Error, Equatable, Sendable {
     case appNotInstalled(client: CodexReaderClient)
     case readerNotInstalled
     case readerUpgradeRequired(client: CodexReaderClient, requiredVersion: String, installedVersion: String?)
+    case webEditorUpgradeRequired(requiredVersion: String, installedVersion: String?)
     case gracefulQuitTimedOut(client: CodexReaderClient, seconds: Int)
     case commandTimedOut(command: String, seconds: Int)
     case commandFailed(message: String, logPath: String?)
@@ -489,6 +546,12 @@ enum CodexReaderError: Error, Equatable, Sendable {
             return language.text(
                 "当前 Reader 为 \(currentDesc)，需升级 @easyuseai/codex-md-reader 至 v\(requiredVersion) 及以上以支持 \(client.displayName)。",
                 "Installed Reader (\(currentDesc)) does not support \(client.displayName). Upgrade @easyuseai/codex-md-reader to v\(requiredVersion)+."
+            )
+        case let .webEditorUpgradeRequired(requiredVersion, installedVersion):
+            let currentDesc = installedVersion.map { "v\($0)" } ?? language.text("旧版本", "older version")
+            return language.text(
+                "当前 Reader 为 \(currentDesc)，需升级 @easyuseai/codex-md-reader 至 v\(requiredVersion) 及以上以使用网页主题编辑器。",
+                "Installed Reader (\(currentDesc)) does not include the web theme editor. Upgrade @easyuseai/codex-md-reader to v\(requiredVersion)+."
             )
         case let .gracefulQuitTimedOut(client, seconds):
             return language.text(
@@ -569,6 +632,13 @@ enum CodexReaderActionPlanner {
         let displayName: (String) -> String = { id in
             snapshot.theme(id: id)?.localizedName(language: language) ?? id
         }
+        let resolvedThemeID: (String?) -> String = { candidate in
+            CodexReaderThemeResolver.resolveTargetThemeID(
+                requestedID: candidate,
+                fallbackActiveID: snapshot.activeThemeID,
+                availableThemes: snapshot.themes
+            )
+        }
 
         switch intent {
         case .launchNativeExplicit(let client):
@@ -630,6 +700,7 @@ enum CodexReaderActionPlanner {
                 return .copyUpgradeCommand(client: client)
             }
             guard clientSnap.desktopApp != nil else { return .showError(.appNotInstalled(client: client)) }
+            let targetID = resolvedThemeID(themeID)
             switch clientSnap.processState {
             case .appNotInstalled:
                 return .showError(.appNotInstalled(client: client))
@@ -640,15 +711,15 @@ enum CodexReaderActionPlanner {
                     return .requestConfirmation(
                         .restartNativeToReader(
                             client: client,
-                            targetThemeID: themeID,
-                            targetThemeDisplayName: displayName(themeID)
+                            targetThemeID: targetID,
+                            targetThemeDisplayName: displayName(targetID)
                         )
                     )
                 }
                 return .activateDesktopApp(client: client)
             case .notRunning:
                 return clientSnap.readerSupported
-                    ? .startReader(client: client, themeID: themeID)
+                    ? .startReader(client: client, themeID: targetID)
                     : .launchNative(client: client)
             }
 
@@ -664,7 +735,7 @@ enum CodexReaderActionPlanner {
                 return .copyUpgradeCommand(client: client)
             }
             guard clientSnap.desktopApp != nil else { return .showError(.appNotInstalled(client: client)) }
-            let targetID = preferredThemeID ?? snapshot.activeThemeID
+            let targetID = resolvedThemeID(preferredThemeID)
             switch clientSnap.processState {
             case .appNotInstalled:
                 return .showError(.appNotInstalled(client: client))
@@ -702,6 +773,8 @@ enum CodexReaderThemeResolver {
         "begonia-letter"
     ]
     static let defaultThemeID = "pine-dew"
+    /// Bundled in every released version of `@easyuseai/codex-md-reader` (0.1.0 through 0.3.0+).
+    static let universalFallbackThemeID = "misty-jiangnan"
     static let maximumThemeFileBytes = 256 * 1024
     static let maximumThemeCount = 128
 
@@ -718,12 +791,61 @@ enum CodexReaderThemeResolver {
     private static let fallbackInlineLightBg = CodexReaderRGB.parse(hex: "#ededf0")!
     private static let fallbackInlineDarkBg = CodexReaderRGB.parse(hex: "#161618")!
 
-    static func parseActiveThemeID(fromReaderCSSFirstLine line: String?) -> String {
-        guard let line else { return defaultThemeID }
+    static func parseActiveThemeIDOptional(fromReaderCSSFirstLine line: String?) -> String? {
+        guard let line else { return nil }
         let segments = line.components(separatedBy: " | ")
-        guard segments.count >= 3 else { return defaultThemeID }
+        guard segments.count >= 3 else { return nil }
         let candidate = segments[segments.count - 2].trimmingCharacters(in: .whitespacesAndNewlines)
-        return isValidThemeID(candidate) ? candidate : defaultThemeID
+        return isValidThemeID(candidate) ? candidate : nil
+    }
+
+    static func parseActiveThemeID(fromReaderCSSFirstLine line: String?) -> String {
+        parseActiveThemeIDOptional(fromReaderCSSFirstLine: line) ?? defaultThemeID
+    }
+
+    /// Resolves the effective active theme ID against the actually installed theme catalog so
+    /// older `@easyuseai/codex-md-reader` versions (which lack `pine-dew`) never fall back to an
+    /// unknown theme ID.
+    static func resolveActiveThemeID(
+        parsedHeaderID: String?,
+        availableThemes: [CodexReaderTheme]
+    ) -> String {
+        let availableIDs = Set(availableThemes.map(\.id))
+        if let parsedHeaderID, isValidThemeID(parsedHeaderID),
+           availableIDs.isEmpty || availableIDs.contains(parsedHeaderID) {
+            return parsedHeaderID
+        }
+        if !availableThemes.isEmpty {
+            if availableIDs.contains(defaultThemeID) {
+                return defaultThemeID
+            }
+            if availableIDs.contains(universalFallbackThemeID) {
+                return universalFallbackThemeID
+            }
+            return availableThemes[0].id
+        }
+        return defaultThemeID
+    }
+
+    static func resolveTargetThemeID(
+        requestedID: String?,
+        fallbackActiveID: String,
+        availableThemes: [CodexReaderTheme]
+    ) -> String {
+        guard !availableThemes.isEmpty else {
+            if let requestedID, isValidThemeID(requestedID) {
+                return requestedID
+            }
+            return fallbackActiveID
+        }
+        let availableIDs = Set(availableThemes.map(\.id))
+        if let requestedID, availableIDs.contains(requestedID) {
+            return requestedID
+        }
+        if availableIDs.contains(fallbackActiveID) {
+            return fallbackActiveID
+        }
+        return resolveActiveThemeID(parsedHeaderID: nil, availableThemes: availableThemes)
     }
 
     static func isValidThemeID(_ id: String) -> Bool {

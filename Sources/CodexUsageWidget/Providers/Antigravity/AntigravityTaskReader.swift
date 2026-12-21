@@ -34,10 +34,8 @@ struct AntigravityTaskReader {
         var foundValidDB = false
 
         for root in roots {
-            let dbURL = root.appendingPathComponent("conversation_summaries.db")
-            var st = stat()
-            guard lstat(dbURL.path, &st) == 0,
-                  (st.st_mode & S_IFMT) == S_IFREG else { continue }
+            let dbURL = root.appendingPathComponent("conversation_summaries.db").resolvingSymlinksInPath()
+            guard SymlinkSafeFileSystem.statRegularFile(atPath: dbURL.path) != nil else { continue }
 
             var db: OpaquePointer?
             let openRC = sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil)

@@ -427,10 +427,9 @@ private struct CodexQuickLauncherPopover: View {
             Spacer(minLength: 4)
 
             Button {
-                let targetID = snapshot.activeThemeID
                 onClosePopover()
                 readerStore.perform(
-                    intent: .primaryLaunchOrActivate(client: client, preferredThemeID: targetID),
+                    intent: .primaryLaunchOrActivate(client: client, preferredThemeID: nil),
                     fromTransientPopover: true
                 )
             } label: {

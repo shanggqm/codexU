@@ -359,8 +359,11 @@ final class ExternalCodexReaderService: CodexReaderControlling {
             if allowShell, case .unavailable = installation {
                 self.markShellAttemptCached()
             }
-            let activeThemeID = self.locator.readActiveThemeID(installation: installation)
             let catalog = self.loadCatalogCached(installation: installation, forceReload: forceReloadCatalog)
+            let activeThemeID = self.locator.readActiveThemeID(
+                installation: installation,
+                availableThemes: catalog.themes
+            )
 
             let runningLaunchers: Set<CodexReaderClient> = runningPIDsByClient.isEmpty
                 ? []
@@ -442,8 +445,44 @@ final class ExternalCodexReaderService: CodexReaderControlling {
         apps: [CodexReaderClient: CodexDesktopAppInfo]
     ) async throws -> String {
         let timeout: TimeInterval = (client == .antigravity) ? 25.0 : 20.0
+        let validThemeID = resolveValidThemeIDForCLI(requestedThemeID: themeID, installation: installation)
+
+        // Legacy v0.1.x: `start` takes no theme argument and requires prior `install`.
+        if !installation.supportsStartWithThemeArgument {
+            if installation.requiresExplicitInstallBeforeUse {
+                let installArgs = validThemeID.map { ["install", "--theme", $0] } ?? ["install"]
+                _ = try await runReaderCommand(
+                    arguments: installArgs,
+                    installation: installation,
+                    apps: apps,
+                    logClient: client,
+                    preferNewerGlobalCLI: true,
+                    timeoutSeconds: 15.0
+                )
+            } else if let validThemeID,
+                      locator.readRawActiveThemeID(installation: installation) != validThemeID {
+                _ = try await runReaderCommand(
+                    arguments: ["use", validThemeID],
+                    installation: installation,
+                    apps: apps,
+                    logClient: client,
+                    preferNewerGlobalCLI: false,
+                    timeoutSeconds: 6.0
+                )
+            }
+            return try await runReaderCommand(
+                arguments: [client.cliStartSubcommand],
+                installation: installation,
+                apps: apps,
+                logClient: client,
+                preferNewerGlobalCLI: true,
+                timeoutSeconds: timeout
+            )
+        }
+
+        let startArgs = validThemeID.map { [client.cliStartSubcommand, $0] } ?? [client.cliStartSubcommand]
         return try await runReaderCommand(
-            arguments: [client.cliStartSubcommand, themeID],
+            arguments: startArgs,
             installation: installation,
             apps: apps,
             logClient: client,
@@ -457,13 +496,35 @@ final class ExternalCodexReaderService: CodexReaderControlling {
         installation: CodexReaderInstallation,
         apps: [CodexReaderClient: CodexDesktopAppInfo]
     ) async throws {
+        let arguments = installation.requiresExplicitInstallBeforeUse
+            ? ["install", "--theme", themeID]
+            : ["use", themeID]
         _ = try await runReaderCommand(
-            arguments: ["use", themeID],
+            arguments: arguments,
             installation: installation,
             apps: apps,
             logClient: .codex,
             preferNewerGlobalCLI: false,
-            timeoutSeconds: 6.0
+            timeoutSeconds: installation.requiresExplicitInstallBeforeUse ? 15.0 : 6.0
+        )
+    }
+
+    private func resolveValidThemeIDForCLI(
+        requestedThemeID: String,
+        installation: CodexReaderInstallation
+    ) -> String? {
+        if locator.hasThemeFile(id: requestedThemeID, in: installation) {
+            return requestedThemeID
+        }
+        if let active = locator.readRawActiveThemeID(installation: installation),
+           locator.hasThemeFile(id: active, in: installation) {
+            return active
+        }
+        let catalog = loadCatalogCached(installation: installation, forceReload: false)
+        guard !catalog.themes.isEmpty else { return nil }
+        return CodexReaderThemeResolver.resolveActiveThemeID(
+            parsedHeaderID: nil,
+            availableThemes: catalog.themes
         )
     }
 
@@ -525,16 +586,26 @@ final class ExternalCodexReaderService: CodexReaderControlling {
     }
 
     func openOrFocusWebEditor(installation: CodexReaderInstallation, themeID: String?) async throws -> URL {
+        guard installation.isAvailable else {
+            throw CodexReaderError.readerNotInstalled
+        }
+        guard installation.supportsWebEditor else {
+            throw CodexReaderError.webEditorUpgradeRequired(
+                requiredVersion: CodexReaderLocator.minimumWebEditorVersion,
+                installedVersion: installation.versionString
+            )
+        }
         if let existingURL = runningManagedEditorURL() {
             _ = await MainActor.run { NSWorkspace.shared.open(existingURL) }
             return existingURL
         }
 
+        let safeThemeID = themeID.flatMap { locator.hasThemeFile(id: $0, in: installation) ? $0 : nil }
         guard let invocation = resolveCommandInvocation(
-            arguments: themeID.map { ["editor", $0, "--no-open"] } ?? ["editor", "--no-open"],
+            arguments: safeThemeID.map { ["editor", $0, "--no-open"] } ?? ["editor", "--no-open"],
             installation: installation,
             apps: locator.locateAllDesktopApps(),
-            preferNewerGlobalCLI: false
+            preferNewerGlobalCLI: !installation.runtimeSupportsWebEditor
         ) else {
             throw CodexReaderError.readerNotInstalled
         }
@@ -681,7 +752,7 @@ final class ExternalCodexReaderService: CodexReaderControlling {
         }
 
         switch installation {
-        case let .initialized(readerScriptURL, _, _, _, _, newerGlobalCLI, newerGlobalNode, _):
+        case let .initialized(readerScriptURL, _, _, _, _, _, newerGlobalCLI, newerGlobalNode, _, _, _):
             if preferNewerGlobalCLI, let newerGlobalCLI, let newerGlobalNode {
                 return CommandInvocation(
                     executableURL: newerGlobalNode,
@@ -694,7 +765,7 @@ final class ExternalCodexReaderService: CodexReaderControlling {
                 arguments: arguments,
                 environment: env
             )
-        case let .globalCLIOnly(cliURL, nodeURL, _, _, _):
+        case let .globalCLIOnly(cliURL, nodeURL, _, _, _, _):
             return CommandInvocation(
                 executableURL: nodeURL,
                 arguments: [cliURL.path] + arguments,
@@ -823,6 +894,7 @@ final class CodexReaderStore: ObservableObject {
     @Published private(set) var selectedThemeID: String = CodexReaderThemeResolver.defaultThemeID
     @Published private(set) var operationInFlight: CodexReaderOperation?
     @Published private(set) var isPresentingConfirmation = false
+    @Published private(set) var isProbingBeforeAction = false
     @Published private(set) var toast: CodexReaderToast?
     @Published private(set) var artworkRevision: UInt64 = 0
 
@@ -863,7 +935,7 @@ final class CodexReaderStore: ObservableObject {
     }
 
     var isBusy: Bool {
-        operationInFlight != nil || isPresentingConfirmation
+        operationInFlight != nil || isPresentingConfirmation || isProbingBeforeAction
     }
 
     func refresh(forceReloadCatalog: Bool = false) {
@@ -1002,6 +1074,30 @@ final class CodexReaderStore: ObservableObject {
     }
 
     private func performOnMain(intent: CodexReaderIntent, fromTransientPopover: Bool) {
+        guard !isBusy else { return }
+        // Avoid acting on `.initialPlaceholder` before the first async probe finishes.
+        if snapshot.checkedAt == .distantPast {
+            isProbingBeforeAction = true
+            Task { [weak self] in
+                guard let self else { return }
+                let probed = await self.service.probeSnapshot(forceReloadCatalog: false)
+                await MainActor.run {
+                    let previousActive = self.snapshot.activeThemeID
+                    self.snapshot = probed
+                    if self.selectedThemeID == previousActive || probed.theme(id: self.selectedThemeID) == nil {
+                        self.selectedThemeID = probed.activeThemeID
+                    }
+                    self.prefetchCovers(maxPixelSize: 128)
+                    self.isProbingBeforeAction = false
+                    self.executePlannedIntent(intent, fromTransientPopover: fromTransientPopover)
+                }
+            }
+            return
+        }
+        executePlannedIntent(intent, fromTransientPopover: fromTransientPopover)
+    }
+
+    private func executePlannedIntent(_ intent: CodexReaderIntent, fromTransientPopover: Bool) {
         guard !isBusy else { return }
         let language = settings.language
         let action = CodexReaderActionPlanner.plan(

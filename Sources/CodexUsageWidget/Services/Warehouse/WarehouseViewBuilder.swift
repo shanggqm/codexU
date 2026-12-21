@@ -1019,8 +1019,8 @@ final class WarehouseViewBuilder {
 
     private func readCachedSkillStaticInfo(path: String) -> (tokenEstimate: Int64?, byteCount: Int64?) {
         guard path.hasPrefix("/") else { return (nil, nil) }
-        var st = stat()
-        guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_size > 0, st.st_size <= 4 * 1024 * 1024 else {
+        guard let st = SymlinkSafeFileSystem.statRegularFile(atPath: path),
+              st.st_size > 0, st.st_size <= 4 * 1024 * 1024 else {
             skillStaticCache.removeValue(forKey: path)
             return (nil, nil)
         }
@@ -1037,14 +1037,17 @@ final class WarehouseViewBuilder {
 
     private static func readBoundedSkillStaticInfo(path: String) -> (tokenEstimate: Int64?, byteCount: Int64?) {
         guard path.hasPrefix("/") else { return (nil, nil) }
-        let url = URL(fileURLWithPath: path)
-        guard let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
-              vals.isRegularFile == true, vals.isSymbolicLink != true,
-              let size = vals.fileSize, size > 0, size <= 4 * 1024 * 1024,
-              let handle = try? FileHandle(forReadingFrom: url) else {
+        let fd = Darwin.open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return (nil, nil) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var st = stat()
+        guard fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size > 0, st.st_size <= 4 * 1024 * 1024 else {
             return (nil, nil)
         }
-        defer { try? handle.close() }
+        let size = Int(st.st_size)
         guard let data = try? handle.read(upToCount: size), data.count == size else { return (nil, nil) }
         let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
         let cjk = text.unicodeScalars.filter { (0x4E00...0x9FFF).contains($0.value) }.count

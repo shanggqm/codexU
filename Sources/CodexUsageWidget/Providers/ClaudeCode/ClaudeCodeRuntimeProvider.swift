@@ -159,18 +159,12 @@ private final class ClaudeCodeTranscriptReader {
     }
 
     private func enumerateJSONLFiles(under root: URL) -> [URL] {
-        guard let enumerator = fileManager.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return []
+        var urls: [URL] = []
+        _ = try? SymlinkSafeFileSystem.walkRegularFiles(under: root, pathExtension: "jsonl") { entry in
+            urls.append(entry.logicalURL)
+            return true
         }
-
-        return enumerator.compactMap { item in
-            guard let url = item as? URL, url.pathExtension == "jsonl" else { return nil }
-            return url
-        }.sorted { $0.path < $1.path }
+        return urls.sorted { $0.path < $1.path }
     }
 
     fileprivate func parseTranscript(file: URL, fingerprint: ClaudeFileFingerprint) -> ClaudeTranscriptSummary {
@@ -655,13 +649,16 @@ private final class ClaudeCodeTranscriptReader {
     }
 
     fileprivate func fingerprint(for file: URL) -> ClaudeFileFingerprint? {
-        guard let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]) else {
+        guard let st = SymlinkSafeFileSystem.statRegularFile(atPath: file.path) else {
             return nil
         }
+        let seconds = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1_000_000_000.0
+        let modDate = Date(timeIntervalSince1970: seconds)
+        let modNanos = Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec)
         return ClaudeFileFingerprint(
-            fileSize: Int64(values.fileSize ?? 0),
-            modificationDate: values.contentModificationDate,
-            modificationTimeNanoseconds: values.contentModificationDate.map(epochNanoseconds)
+            fileSize: Int64(st.st_size),
+            modificationDate: modDate,
+            modificationTimeNanoseconds: modNanos
         )
     }
 }
@@ -835,15 +832,16 @@ private final class ClaudeCodeTaskReader {
         let root = context.homeDirectory
             .appendingPathComponent(".claude", isDirectory: true)
             .appendingPathComponent("tasks", isDirectory: true)
-        guard fileManager.fileExists(atPath: root.path),
-              let enumerator = fileManager.enumerator(at: root, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) else {
+        var taskURLs: [URL] = []
+        _ = try? SymlinkSafeFileSystem.walkRegularFiles(under: root, pathExtension: "json") { entry in
+            taskURLs.append(entry.logicalURL)
+            return true
+        }
+        guard !taskURLs.isEmpty else {
             return nil
         }
 
-        let items: [TaskItem] = enumerator.compactMap { entry in
-            guard let url = entry as? URL, url.pathExtension == "json" else { return nil }
-            return parseTask(url: url)
-        }
+        let items: [TaskItem] = taskURLs.compactMap { parseTask(url: $0) }
 
         guard !items.isEmpty else { return nil }
         let columns = [

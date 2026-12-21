@@ -17,6 +17,7 @@ struct CodexReaderLocator {
     static let codexBundleIdentifier = CodexReaderClient.codex.bundleIdentifier
     static let antigravityBundleIdentifier = CodexReaderClient.antigravity.bundleIdentifier
     static let minimumAntigravityReaderVersion = "0.3.0"
+    static let minimumWebEditorVersion = "0.3.0"
     static let installCommand = "npm install -g @easyuseai/codex-md-reader@latest"
 
     let homeDirectory: URL
@@ -132,16 +133,24 @@ struct CodexReaderLocator {
                 runtimeDirectoryURL,
                 version: receipt.version
             )
+            let runtimeSupportsWebEditor = directorySupportsWebEditor(
+                runtimeDirectoryURL,
+                version: receipt.version
+            )
             var newerCLI: URL?
             var newerNode: URL?
+            var newerVersion: String?
             var newerSupportsAntigravity = false
+            var newerSupportsWebEditor = false
             // Already initialized: only run fast static path scan for upgrades, never spawn a login shell.
             if let global = locateGlobalCLIAndNode(desktopApp: desktopApp, allowShellFallback: false),
                let globalVersion = global.version,
                Self.compareSemver(globalVersion, receipt.version) > 0 {
                 newerCLI = global.cliURL
                 newerNode = global.nodeURL
+                newerVersion = globalVersion
                 newerSupportsAntigravity = global.supportsAntigravity
+                newerSupportsWebEditor = global.supportsWebEditor
             }
             return .initialized(
                 readerScriptURL: readerScript,
@@ -149,9 +158,12 @@ struct CodexReaderLocator {
                 swatchesHTMLURL: isRegularFile(swatches) ? swatches : nil,
                 version: receipt.version,
                 supportsAntigravity: runtimeSupportsAntigravity,
+                supportsWebEditor: runtimeSupportsWebEditor,
                 newerGlobalCLIURL: newerCLI,
                 newerGlobalNodeURL: newerNode,
-                newerGlobalSupportsAntigravity: newerSupportsAntigravity
+                newerGlobalVersion: newerVersion,
+                newerGlobalSupportsAntigravity: newerSupportsAntigravity,
+                newerGlobalSupportsWebEditor: newerSupportsWebEditor
             )
         }
 
@@ -161,32 +173,59 @@ struct CodexReaderLocator {
                 nodeURL: global.nodeURL,
                 packageDirectoryURL: global.packageDirectoryURL,
                 version: global.version,
-                supportsAntigravity: global.supportsAntigravity
+                supportsAntigravity: global.supportsAntigravity,
+                supportsWebEditor: global.supportsWebEditor
             )
         }
 
         return .unavailable
     }
 
-    func readActiveThemeID(installation: CodexReaderInstallation) -> String {
-        guard case let .initialized(_, runtimeDir, _, _, _, _, _, _) = installation else {
-            return CodexReaderThemeResolver.defaultThemeID
+    func readRawActiveThemeID(installation: CodexReaderInstallation) -> String? {
+        guard case let .initialized(_, runtimeDir, _, _, _, _, _, _, _, _, _) = installation else {
+            return nil
         }
         let cssURL = runtimeDir.appendingPathComponent("reader.css")
-        guard let head = try? readRegularUTF8File(at: cssURL, maxBytes: 512) else {
-            return CodexReaderThemeResolver.defaultThemeID
+        guard let head = try? readRegularFilePrefixUTF8(at: cssURL, maxBytes: 512) else {
+            return nil
         }
         let firstLine = head.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init)
-        return CodexReaderThemeResolver.parseActiveThemeID(fromReaderCSSFirstLine: firstLine)
+        return CodexReaderThemeResolver.parseActiveThemeIDOptional(fromReaderCSSFirstLine: firstLine)
+    }
+
+    func readActiveThemeID(
+        installation: CodexReaderInstallation,
+        availableThemes: [CodexReaderTheme] = []
+    ) -> String {
+        CodexReaderThemeResolver.resolveActiveThemeID(
+            parsedHeaderID: readRawActiveThemeID(installation: installation),
+            availableThemes: availableThemes
+        )
+    }
+
+    func hasThemeFile(id: String, in installation: CodexReaderInstallation) -> Bool {
+        guard CodexReaderThemeResolver.isValidThemeID(id),
+              let baseDir = installation.assetsBaseDirectoryURL else {
+            return false
+        }
+        let themeURL = baseDir
+            .appendingPathComponent("themes", isDirectory: true)
+            .appendingPathComponent("\(id).json")
+        return isRegularFile(themeURL)
     }
 
     func isAntigravityAwaitingLogin() -> Bool {
         let logFile = logURL(for: .antigravity)
-        guard let text = try? readRegularUTF8File(at: logFile, maxBytes: 8 * 1024),
-              !text.isEmpty else {
+        guard let text = try? readRegularFileTailUTF8(at: logFile, maxBytes: 8 * 1024),
+              !text.isEmpty,
+              let waitRange = text.range(of: "等待登录", options: .backwards) else {
             return false
         }
-        return text.contains("等待登录") && !text.contains("已加载 reader.css")
+        if let loadedRange = text.range(of: "已加载 reader.css", options: .backwards),
+           loadedRange.lowerBound > waitRange.lowerBound {
+            return false
+        }
+        return true
     }
 
     func loadThemeCatalog(installation: CodexReaderInstallation) -> CodexReaderThemeCatalogLoadResult {
@@ -267,8 +306,15 @@ struct CodexReaderLocator {
         return String(data: data, encoding: .utf8)
     }
 
-    func readRegularFileData(at url: URL, maxBytes: Int) throws -> Data? {
-        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW)
+    /// Reads up to `maxBytes` from the beginning of a regular file without rejecting files whose
+    /// total size exceeds `maxBytes` (bounded by `maximumFileBytes`).
+    func readRegularFilePrefixUTF8(
+        at url: URL,
+        maxBytes: Int,
+        maximumFileBytes: Int64 = 2 * 1024 * 1024
+    ) throws -> String? {
+        guard maxBytes > 0 else { return nil }
+        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         if fd < 0 {
             if errno == ENOENT || errno == ELOOP || errno == ENOTDIR {
                 return nil
@@ -281,16 +327,59 @@ struct CodexReaderLocator {
         guard Darwin.fstat(fd, &st) == 0,
               (st.st_mode & S_IFMT) == S_IFREG,
               st.st_size >= 0,
-              st.st_size <= Int64(maxBytes) else {
+              st.st_size <= maximumFileBytes else {
             return nil
         }
 
+        let targetBytes = min(Int(st.st_size), maxBytes)
+        guard targetBytes > 0 else { return "" }
+        let data = try readBoundedFD(fd, targetBytes: targetBytes)
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// Reads up to `maxBytes` from the tail of a regular file (bounded by `maximumFileBytes`).
+    func readRegularFileTailUTF8(
+        at url: URL,
+        maxBytes: Int,
+        maximumFileBytes: Int64 = 4 * 1024 * 1024
+    ) throws -> String? {
+        guard maxBytes > 0 else { return nil }
+        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        if fd < 0 {
+            if errno == ENOENT || errno == ELOOP || errno == ENOTDIR {
+                return nil
+            }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size >= 0,
+              st.st_size <= maximumFileBytes else {
+            return nil
+        }
+
+        if st.st_size > Int64(maxBytes) {
+            let offset = st.st_size - Int64(maxBytes)
+            guard Darwin.lseek(fd, offset, SEEK_SET) == offset else {
+                return nil
+            }
+        }
+        let targetBytes = min(Int(st.st_size), maxBytes)
+        guard targetBytes > 0 else { return "" }
+        let data = try readBoundedFD(fd, targetBytes: targetBytes)
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private func readBoundedFD(_ fd: Int32, targetBytes: Int) throws -> Data {
         var data = Data()
-        data.reserveCapacity(Int(st.st_size))
-        let chunkSize = min(max(maxBytes, 1), 16 * 1024)
+        data.reserveCapacity(targetBytes)
+        let chunkSize = min(max(targetBytes, 1), 16 * 1024)
         var buffer = [UInt8](repeating: 0, count: chunkSize)
-        while data.count < maxBytes {
-            let remaining = maxBytes - data.count
+        while data.count < targetBytes {
+            let remaining = targetBytes - data.count
             let count = buffer.withUnsafeMutableBytes { ptr in
                 Darwin.read(fd, ptr.baseAddress, min(ptr.count, remaining))
             }
@@ -309,12 +398,34 @@ struct CodexReaderLocator {
         return data
     }
 
+    func readRegularFileData(at url: URL, maxBytes: Int) throws -> Data? {
+        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        if fd < 0 {
+            if errno == ENOENT || errno == ELOOP || errno == ENOTDIR {
+                return nil
+            }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size >= 0,
+              st.st_size <= Int64(maxBytes) else {
+            return nil
+        }
+
+        return try readBoundedFD(fd, targetBytes: Int(st.st_size))
+    }
+
     private struct GlobalCLIDiscovery {
         let cliURL: URL
         let nodeURL: URL
         let packageDirectoryURL: URL
         let version: String?
         let supportsAntigravity: Bool
+        let supportsWebEditor: Bool
     }
 
     private func directorySupportsAntigravity(_ directory: URL, version: String?) -> Bool {
@@ -322,6 +433,16 @@ struct CodexReaderLocator {
             return true
         }
         if let version, Self.compareSemver(version, Self.minimumAntigravityReaderVersion) >= 0 {
+            return true
+        }
+        return false
+    }
+
+    private func directorySupportsWebEditor(_ directory: URL, version: String?) -> Bool {
+        if isRegularFile(directory.appendingPathComponent("editor-server.mjs")) {
+            return true
+        }
+        if let version, Self.compareSemver(version, Self.minimumWebEditorVersion) >= 0 {
             return true
         }
         return false
@@ -348,12 +469,14 @@ struct CodexReaderLocator {
         }
         let version = readPackageVersion(in: packageDir)
         let supportsAntigravity = directorySupportsAntigravity(packageDir, version: version)
+        let supportsWebEditor = directorySupportsWebEditor(packageDir, version: version)
         return GlobalCLIDiscovery(
             cliURL: resolvedCLI,
             nodeURL: nodeURL,
             packageDirectoryURL: packageDir,
             version: version,
-            supportsAntigravity: supportsAntigravity
+            supportsAntigravity: supportsAntigravity,
+            supportsWebEditor: supportsWebEditor
         )
     }
 
@@ -373,7 +496,7 @@ struct CodexReaderLocator {
             homeDirectory.appendingPathComponent(".fnm/current/bin", isDirectory: true)
         ])
 
-        let nvmRoot = homeDirectory.appendingPathComponent(".nvm/versions/node", isDirectory: true)
+        let nvmRoot = homeDirectory.appendingPathComponent(".nvm/versions/node", isDirectory: true).resolvingSymlinksInPath()
         if let versions = try? fileManager.contentsOfDirectory(at: nvmRoot, includingPropertiesForKeys: nil) {
             let sorted = versions.sorted { Self.compareSemver($0.lastPathComponent, $1.lastPathComponent) > 0 }
             dirs.append(contentsOf: sorted.map { $0.appendingPathComponent("bin", isDirectory: true) })

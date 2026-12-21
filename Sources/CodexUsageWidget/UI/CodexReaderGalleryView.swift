@@ -161,11 +161,15 @@ struct CodexReaderGalleryView: View {
                 }
                 .disabled(snapshot.installation.swatchesHTMLURL == nil)
 
-                Button(language.text("网页主题编辑器", "Open Web Theme Editor")) {
+                Button(
+                    snapshot.installation.isAvailable && !snapshot.installation.supportsWebEditor
+                        ? language.text("网页主题编辑器（需 v0.3.0）", "Web Theme Editor (v0.3.0+)")
+                        : language.text("网页主题编辑器", "Open Web Theme Editor")
+                ) {
                     let target = isAnyReadingModeLive ? snapshot.activeThemeID : readerStore.selectedThemeID
                     readerStore.openWebEditor(themeID: target)
                 }
-                .disabled(!snapshot.installation.isAvailable || readerStore.isBusy)
+                .disabled(!snapshot.installation.supportsWebEditor || readerStore.isBusy)
 
                 Divider()
 
