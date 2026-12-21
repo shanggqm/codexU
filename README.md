@@ -83,7 +83,7 @@ codexU 是一个使用 Swift 构建的 macOS 菜单栏与桌面应用，用来�
 ### UI 主题集成：12 套 Liquid Glass 配色图库与「Codex 阅读样式」书笺画廊
 
 - **12 套内置受控配色与 Metal 悬浮艺术画卷**：内置 **默认、青花瓷、故宫红墙、千里江山、敦煌飞天、蒙特雷曙霞、徽墨宣纸、银杏鎏金、绯樱晴岚、极光冰川、星穹靛金、暮海珊瑚** 12 套配色方案；主窗口标题栏右侧新增 **🎨 配色图库快捷入口**一键打开画廊，每张主题卡携带专属 Metal GPU 实时艺术底画（12 种 `artworkMotif`），悬停时丝滑流动，严格遵守窗口聚焦、未遮挡、低电量与减少动态效果门禁；社区配色经仓库审核、许可证校验与 CI 渲染验证后随包内置。
-- **AI Reader 双端启动器与共享「阅读样式」画廊（macOS）**：在主窗口标题栏提供统一的 `Reader` 快捷浮窗（双状态点一眼呈现 Codex 与 Antigravity 独立客户端状态，不含 Antigravity IDE）、菜单栏浮窗提供单行紧凑双端快捷条，并提供独立 3 列「画意书笺卡」画廊窗口——桥接本机已安装的 `@easyuseai/codex-md-reader`（`~/Applications/Codex Reader/reader` 或全局 `cmr`，`≥ v0.3.0` 解锁 Antigravity），支持浅/深色样张预览、单卡详览、阅读模式下 2 秒内双端同步热切换主题，以及旧版 `v0.2.x` 诚实升级引导；原生模式 ↔ 阅读模式按目标客户端独立确认并优雅退出，绝不静默强杀或静默安装外部组件。
+- **AI Reader 双端启动器与共享「阅读样式」画廊（macOS）**：在主窗口标题栏提供统一的 `Reader` 快捷浮窗（双状态点一眼呈现 Codex 与 Antigravity 独立客户端状态，不含 Antigravity IDE）、菜单栏浮窗提供单行紧凑双端快捷条，并提供独立 3 列「画意书笺卡」画廊窗口——桥接本机已安装的 `@easyuseai/codex-md-reader`（`~/Applications/Codex Reader/reader` 或全局 `cmr`，`≥ v0.3.0` 解锁 Antigravity，建议 `≥ v0.3.1` 以在 Antigravity 路由与子窗口中持续热刷新），支持浅/深色样张预览、单卡详览、阅读模式下 2 秒内双端同步热切换主题，以及旧版 `v0.1.x / v0.2.x` 兼容与升级引导；原生模式 ↔ 阅读模式按目标客户端独立确认并优雅退出，绝不静默强杀或静默安装外部组件。
 
 ### 额度、菜单栏、趋势、任务与原生体验
 
@@ -133,7 +133,7 @@ codexU 需要读取本机 `~/.codex/` 下的 Codex 数据；如果启用 Claude 
 
 ### Windows
 
-从 [v1.6.0 Release](https://github.com/shanggqm/codexU/releases/tag/v1.6.0) 下载 Windows x86_64 安装包：
+从 [v1.6.1 Release](https://github.com/shanggqm/codexU/releases/tag/v1.6.1) 下载 Windows x86_64 安装包：
 
 - MSI：`codexU-<version>-windows-x86_64.msi`
 - NSIS：`codexU-<version>-windows-x86_64-setup.exe`
@@ -152,7 +152,7 @@ codexU 需要读取本机 `~/.codex/` 下的 Codex 数据；如果启用 Claude 
 - 本机至少安装或使用过 Codex、Claude Code、Google Antigravity 之一（默认自动检测；使用 Codex 额度需登录 Codex 账户并至少运行一次以生成 `~/.codex/state_5.sqlite`）。
 - Claude Code 统计为可选能力：历史 token 来自 `~/.claude/projects/**/*.jsonl`，额度需要本地 `statusLine` snapshot cache。
 - Google Antigravity 统计为可选能力（macOS）：历史 token 与任务来自 `~/.gemini/antigravity*` 本机 transcript 与只读 `conversation_summaries.db`，官方 5h/7d 额度通过本机 `agy` CLI（`agy usage --json`）读取，未安装 `agy` 时仍可显示本机统计。
-- 「AI 阅读样式」为可选能力（macOS）：需本机预先安装 `@easyuseai/codex-md-reader`（`~/Applications/Codex Reader/reader` 或全局 `cmr`；支持 Antigravity 独立客户端需 `≥ 0.3.0`，不含 Antigravity IDE）。
+- 「AI 阅读样式」为可选能力（macOS）：需本机预先安装 `@easyuseai/codex-md-reader`（`~/Applications/Codex Reader/reader` 或全局 `cmr`；支持 Antigravity 独立客户端需 `≥ 0.3.0`，推荐 `≥ 0.3.1` 以支持 Antigravity 路由与子窗口主题热刷新，不含 Antigravity IDE）。
 - 从源码构建时需要 Xcode Command Line Tools。
 
 ### Windows
@@ -202,10 +202,10 @@ make release-all
 产物会写入 `dist/`，例如：
 
 ```text
-dist/codexU-1.6.0-mac-arm64.dmg
-dist/codexU-1.6.0-mac-arm64.dmg.sha256
-dist/codexU-1.6.0-mac-x86_64.dmg
-dist/codexU-1.6.0-mac-x86_64.dmg.sha256
+dist/codexU-1.6.1-mac-arm64.dmg
+dist/codexU-1.6.1-mac-arm64.dmg.sha256
+dist/codexU-1.6.1-mac-x86_64.dmg
+dist/codexU-1.6.1-mac-x86_64.dmg.sha256
 ```
 
 Developer ID 签名和 Apple notarization 流程见 [DISTRIBUTION.md](DISTRIBUTION.md)。

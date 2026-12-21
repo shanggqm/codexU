@@ -83,7 +83,7 @@ A [Windows adaptation](docs/WINDOWS.en.md), built with Tauri + Rust, provides a 
 ### UI Theme Integration: 12 Liquid Glass Palettes & Codex Reader Styles
 
 - **12 controlled Liquid Glass palettes with Metal hover-flow art motifs:** ships 12 curated palettes—**Default, Blue & White Porcelain, Forbidden City Red, A Thousand Li of Rivers, Dunhuang Apsara, Monterey Dawn, Ink & Xuan, Gilded Ginkgo, Sakura Mist, Arctic Aurora, Celestial Indigo, and Sunset Coral**—accessible directly from the new titlebar **🎨 Palette Gallery** button. Each card renders a dedicated Metal GPU optical motif (`artworkMotif`) that flows smoothly on hover under strict window-focus, occlusion, Low Power, thermal, and Reduce Motion gates. Community palettes enter only via repository review, license checks, and CI rendering validation.
-- **AI Reader dual-client launcher & shared "Reader Styles" folio gallery (macOS):** integrates a unified titlebar `Reader` quick-launcher popover (dual status dots for Codex and Antigravity standalone apps; Antigravity IDE is unsupported), a compact menu bar quick strip, and a 3-column Liquid Glass folio gallery bridging a locally installed `@easyuseai/codex-md-reader` (`~/Applications/Codex Reader/reader` or global `cmr`, `≥ v0.3.0` for Antigravity). Supports light/dark specimen previews, one-click live theme hot-reloading across all running Reader clients, honest upgrade hints on older `v0.2.x` installs, and per-client confirmation-gated graceful restart when toggling between Native and Reader modes (never silent `SIGKILL` or silent `npm install`).
+- **AI Reader dual-client launcher & shared "Reader Styles" folio gallery (macOS):** integrates a unified titlebar `Reader` quick-launcher popover (dual status dots for Codex and Antigravity standalone apps; Antigravity IDE is unsupported), a compact menu bar quick strip, and a 3-column Liquid Glass folio gallery bridging a locally installed `@easyuseai/codex-md-reader` (`~/Applications/Codex Reader/reader` or global `cmr`, `≥ v0.3.0` for Antigravity, `≥ v0.3.1` recommended for Antigravity live hot-reload across routes and child windows). Supports light/dark specimen previews, one-click live theme hot-reloading across all running Reader clients, compatibility and honest upgrade hints on older `v0.1.x / v0.2.x` installs, and per-client confirmation-gated graceful restart when toggling between Native and Reader modes (never silent `SIGKILL` or silent `npm install`).
 
 ### Quotas, Menu Bar, Trends, Tasks & Native macOS Experience
 
@@ -133,7 +133,7 @@ After installation, codexU checks GitHub Releases for new versions at most once 
 
 ### Windows
 
-Download a Windows x86_64 installer from the [v1.6.0 Release](https://github.com/shanggqm/codexU/releases/tag/v1.6.0):
+Download a Windows x86_64 installer from the [v1.6.1 Release](https://github.com/shanggqm/codexU/releases/tag/v1.6.1):
 
 - MSI: `codexU-<version>-windows-x86_64.msi`
 - NSIS: `codexU-<version>-windows-x86_64-setup.exe`
@@ -152,7 +152,7 @@ See the [Windows guide](docs/WINDOWS.en.md) for supported features and contribut
 - At least one of Codex, Claude Code, or Google Antigravity installed or used locally (auto-detected by default; Codex quota requires a signed-in Codex account and `~/.codex/state_5.sqlite`).
 - Claude Code support is optional: historical tokens come from `~/.claude/projects/**/*.jsonl`; quota requires a local `statusLine` snapshot cache.
 - Google Antigravity support is optional (macOS): historical tokens and tasks come from `~/.gemini/antigravity*` transcripts and read-only `conversation_summaries.db`; official 5h/7d quota is read via the local `agy` CLI (`agy usage --json`), degrading cleanly to local-only stats when `agy` is absent.
-- AI Reader Styles is optional (macOS): requires a locally installed `@easyuseai/codex-md-reader` (`~/Applications/Codex Reader/reader` or global `cmr`; Antigravity standalone app support requires `≥ 0.3.0`, Antigravity IDE is not supported).
+- AI Reader Styles is optional (macOS): requires a locally installed `@easyuseai/codex-md-reader` (`~/Applications/Codex Reader/reader` or global `cmr`; Antigravity standalone app support requires `≥ 0.3.0`, and `≥ 0.3.1` is recommended for live theme hot-reloading across Antigravity routes and child windows; Antigravity IDE is not supported).
 - Xcode Command Line Tools for building from source.
 
 ### Windows
@@ -202,10 +202,10 @@ make release-all
 Release artifacts are written to `dist/`, for example:
 
 ```text
-dist/codexU-1.6.0-mac-arm64.dmg
-dist/codexU-1.6.0-mac-arm64.dmg.sha256
-dist/codexU-1.6.0-mac-x86_64.dmg
-dist/codexU-1.6.0-mac-x86_64.dmg.sha256
+dist/codexU-1.6.1-mac-arm64.dmg
+dist/codexU-1.6.1-mac-arm64.dmg.sha256
+dist/codexU-1.6.1-mac-x86_64.dmg
+dist/codexU-1.6.1-mac-x86_64.dmg.sha256
 ```
 
 For Developer ID signing and notarization, see [DISTRIBUTION.md](DISTRIBUTION.md).

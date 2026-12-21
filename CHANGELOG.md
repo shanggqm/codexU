@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.1 - 2026-12-21
+
+- macOS 修复 AI Reader 读取当前主题时因 512 字节上限拒绝真实 20–51 KB `reader.css` 而恒定回退 `pine-dew` 的问题：改为有界前缀读取 `reader.css` 首行（及有界尾读 `antigravity.log`），修复旧版 `@easyuseai/codex-md-reader`（`v0.1.0 / v0.2.0 / v0.2.1`）启动时报 `找不到主题「pine-dew」` 以及 `v0.3.x` 下主题高亮/热切换状态错位的问题。
+- macOS 补齐 `@easyuseai/codex-md-reader` 全版本兼容（未安装、`v0.1.0`、`v0.2.x`、`v0.3.0`、`v0.3.1+` 及旧运行时 + 新全局 CLI）：统一按已安装 `themes/` 目录解析与校验主题（通用兜底 `misty-jiangnan`），兼容 `v0.1.0` 的 `install` + 无参 `start`，在 `< v0.3.0` 下明确禁用网页主题编辑器并给出升级提示，并消除冷启动首次探测前点击启动的占位值竞态；配合上游 `@easyuseai/codex-md-reader ≥ v0.3.1` 可在 Antigravity 路由切换与子窗口下稳定热刷新共享主题。
+- macOS 全面支持外接 SSD 软链接存放的本机 session 与数据库文件（含 Codex `~/.codex/sessions` / `state_5.sqlite` / `rollout-*.jsonl`、Claude Code `~/.claude/projects` / `tasks`、Antigravity `~/.gemini/antigravity*` / `brain/` / `transcript.jsonl` / `conversation_summaries.db` 及软链 `SKILL.md`）：引入 `(st_dev, st_ino)` 目录循环防护与常规文件 `stat/fstat` 校验；在未安装 `agy` CLI 时仍可完整发现并统计外接 SSD 上的 Antigravity 本机用量与任务看板。
+- 同步提供 Windows x86_64 MSI / NSIS 安装包；本次 AI Reader 兼容与外接 SSD 软链接修复属于 macOS 实现。
+
 ## 1.6.0 - 2026-12-21
 
 - macOS 新增 Google Antigravity 作为第三 Runtime：隔离调用公开 `agy usage --json` 读取多配额分组（5h/7d），增量去重汇聚 `~/.gemini/antigravity*` 本机 transcript 与只读 `conversation_summaries.db`，完整接入 180 天热力图、模型趋势、工作区项目排行、工具/Skill 排行、4 列任务看板、羊毛进度与统一 AI 领导力评估。
