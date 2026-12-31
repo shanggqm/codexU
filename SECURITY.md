@@ -39,6 +39,8 @@ It should not upload local usage, transcript, task, thread, account, or path dat
 
 codexU is local-first. The update checker may request public GitHub Release metadata from `https://api.github.com/repos/shanggqm/codexU/releases` during automatic checks when enabled or when the user manually checks for updates.
 
+On macOS, **Show last public reset** (on by default under Settings → Window) makes a public GET to `https://gpt-resets.com/api/v1/status?format=codex-resets&ref=gh-codexu` only while the main window is active in the Codex view, at most once per 15 minutes including failures. The fixed referral identifies the integration. The server sees the connecting IP and standard HTTPS headers including `User-Agent: codexU/<version>`. No cookies, credentials, user identifiers, account or usage data are sent. The last valid response and attempt time are cached locally in user defaults. Turning the switch off stops requests. The post and tracker links open in the browser only on click.
+
 Update requests must not include local usage, transcript, task, thread, account, path, prompt, response, tool argument, or tool output data. The update checker may send standard HTTPS headers such as `User-Agent` and `If-None-Match` for ETag caching.
 
 codexU must not silently download, install, replace, or relaunch the app as part of the GitHub Release check. It may open the user's default browser to a matching DMG asset or the Release page.

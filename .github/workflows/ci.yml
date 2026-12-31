@@ -23,6 +23,8 @@ jobs:
         run: build/codexU.app/Contents/MacOS/codexU --self-test-status-item
       - name: Particle animation tests
         run: build/codexU.app/Contents/MacOS/codexU --self-test-particle-animation
+      - name: Public reset tests
+        run: build/codexU.app/Contents/MacOS/codexU --self-test-public-reset
       - name: Rate limit tests
         run: build/codexU.app/Contents/MacOS/codexU --self-test-rate-limits
       - name: Statistics time zone tests
