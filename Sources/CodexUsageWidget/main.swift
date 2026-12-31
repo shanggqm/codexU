@@ -4639,6 +4639,7 @@ struct PaletteFallbackNotice: Equatable {
 }
 
 final class AppSettings: ObservableObject {
+    private static let showPublicResetKey = "codexU.showPublicReset"
     private static let keepMainWindowOnTopKey = "codexU.keepMainWindowOnTop"
     private static let keepRunningWhenMainWindowClosedKey = "codexU.keepRunningWhenMainWindowClosed"
     private static let visibleRuntimeScopesKey = "codexU.visibleRuntimeScopes"
@@ -4729,6 +4730,10 @@ final class AppSettings: ObservableObject {
     @Published private(set) var paletteID: String
     @Published private(set) var paletteFallbackNotice: PaletteFallbackNotice?
 
+    @Published var showPublicReset: Bool {
+        didSet { defaults.set(showPublicReset, forKey: Self.showPublicResetKey) }
+    }
+
     @Published var keepMainWindowOnTop: Bool {
         didSet {
             defaults.set(keepMainWindowOnTop, forKey: Self.keepMainWindowOnTopKey)
@@ -4814,6 +4819,7 @@ final class AppSettings: ObservableObject {
         codexDefaultLaunchMode = CodexLaunchMode.storedOrDefault(for: .codex, defaults: defaults)
         antigravityDefaultLaunchMode = CodexLaunchMode.storedOrDefault(for: .antigravity, defaults: defaults)
         taskBoardViewMode = TaskBoardViewMode.storedOrDefault(defaults: defaults)
+        showPublicReset = defaults.object(forKey: Self.showPublicResetKey) as? Bool ?? true
         keepMainWindowOnTop = defaults.bool(forKey: Self.keepMainWindowOnTopKey)
         if defaults.object(forKey: Self.keepRunningWhenMainWindowClosedKey) == nil {
             keepRunningWhenMainWindowClosed = true
@@ -5135,6 +5141,7 @@ struct UsageWidgetView: View {
     @Environment(\.legibilityWeight) private var legibilityWeight
     @State private var selectedDashboardTab: DashboardTab = .tasks
     @State private var focusedThreadID: String?
+    @State private var publicReset = PublicResetFeed.cached
     @State private var selectedPulseComboID: String?
     @State private var focusedInferenceComboID: String?
     @State private var inspectingSecondaryQuotaGroup = false
@@ -5457,6 +5464,9 @@ struct UsageWidgetView: View {
 
     private var usageOverviewSection: some View {
         let layout = typography.layout
+        let showsReset = settings.showPublicReset && store.selectedViewScope == .codex
+        let refresh = showsReset && store.visualEnergyMode != .suspended
+        let inset: CGFloat = 16
         return Group {
             if store.selectedViewScope.isAll {
                 HStack(alignment: .top, spacing: 14) {
@@ -5607,9 +5617,21 @@ struct UsageWidgetView: View {
             }
         }
         .frame(height: layout.overviewContentHeight, alignment: .top)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 16)
+        .padding(.top, showsReset ? layout.overviewColumnVerticalSpacing : inset)
+        .frame(height: layout.overviewContentHeight + 2 * inset, alignment: .top)
+        .overlay(alignment: .bottom) {
+            if showsReset, let publicReset {
+                PublicResetRow(reset: publicReset, language: language)
+                    .padding(.bottom, layout.overviewFactRowSpacing)
+            }
+        }
+        .padding(.horizontal, inset)
         .sectionBackground()
+        .task(id: refresh) {
+            if refresh {
+                await PublicResetFeed.observe { if publicReset != $0 { publicReset = $0 } }
+            }
+        }
     }
 
     private var dashboardTabsSection: some View {
@@ -6797,6 +6819,13 @@ struct SettingsPanelView: View {
                     title: language.text("窗口", "Window"),
                     detail: language.text("主窗口行为", "Main window")
                 ) {
+                    SettingsToggleRow(
+                        title: language.text("显示最近公开重置", "Show last public reset"),
+                        detail: language.text("从 GPT Resets 获取 Codex 公开重置公告", "Fetch public Codex reset announcements from GPT Resets")
+                    ) {
+                        SettingsSwitchToggle(isOn: $settings.showPublicReset)
+                    }
+
                     SettingsToggleRow(
                         title: language.text("保持主窗口置顶", "Keep main window on top"),
                         detail: language.text("适合需要持续观察用量时开启", "Use this when you need the usage view visible")
@@ -15201,6 +15230,10 @@ struct codexUMain {
 
         if CommandLine.arguments.contains("--self-test-particle-animation") {
             exit(QuotaParticleAnimationSelfTest.run() ? 0 : 1)
+        }
+
+        if CommandLine.arguments.contains("--self-test-public-reset") {
+            exit(PublicResetSelfTest.run() ? 0 : 1)
         }
 
         if CommandLine.arguments.contains("--self-test-rate-limits") {
